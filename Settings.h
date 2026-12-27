@@ -1,6 +1,10 @@
 #import <AppKit/AppKit.h>
 
+@class AppConfig;
+
 @interface Settings : NSObject <NSWindowDelegate>
+- (instancetype)initWithConfig:(AppConfig *)config;
+- (void)reload;
 @property(readonly) NSString *shortcut;
 @property(copy) NSString *conflicts;
 @property(copy) void (^changed)(void);

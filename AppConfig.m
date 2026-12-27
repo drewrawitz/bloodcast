@@ -33,6 +33,22 @@
     return identifier ? self.document[@"apps"][identifier][@"aliases"] ?: @[] : @[];
 }
 
+- (Shortcut *)launcherShortcut {
+    return [Shortcut parse:self.document[@"launcherShortcut"] ?: @"cmd+space"];
+}
+
+- (BOOL)showLauncherOnStartup {
+    return [self.document[@"showLauncherOnStartup"] ?: @YES boolValue];
+}
+
+- (BOOL)saveLauncherShortcut:(Shortcut *)shortcut error:(NSError **)error {
+    return [self saveValue:shortcut.name key:@"launcherShortcut" identifier:nil error:error];
+}
+
+- (BOOL)saveShowLauncherOnStartup:(BOOL)show error:(NSError **)error {
+    return [self saveValue:@(show) key:@"showLauncherOnStartup" identifier:nil error:error];
+}
+
 - (BOOL)clipboardHistoryEnabled {
     return [self.document[@"clipboardHistoryEnabled"] boolValue];
 }
@@ -43,8 +59,11 @@
 
 static BOOL validDocument(id json) {
     if (![json isKindOfClass:NSDictionary.class]) return NO;
-    id history = json[@"clipboardHistoryEnabled"];
-    if (history && CFGetTypeID((__bridge CFTypeRef)history) != CFBooleanGetTypeID()) return NO;
+    for (NSString *key in @[@"clipboardHistoryEnabled", @"showLauncherOnStartup"]) {
+        id value = json[key];
+        if (value && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()) return NO;
+    }
+    if (json[@"launcherShortcut"] && ![Shortcut parse:json[@"launcherShortcut"]]) return NO;
     NSDictionary *apps = json[@"apps"];
     if (apps && ![apps isKindOfClass:NSDictionary.class]) return NO;
     for (NSString *key in apps) {
@@ -71,7 +90,7 @@ static BOOL validDocument(id json) {
     if (!json) return NO;
     if (!validDocument(json)) {
         *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError userInfo:@{
-            NSLocalizedDescriptionKey: @"Expected a boolean clipboardHistoryEnabled and an apps object with optional aliases (array of strings) and hidden (boolean) per application."
+            NSLocalizedDescriptionKey: @"Check launcherShortcut (for example cmd+space), the startup and clipboard booleans, and app aliases and visibility."
         }];
         return NO;
     }
@@ -82,6 +101,23 @@ static BOOL validDocument(id json) {
 - (void)reload {
     NSError *error = nil;
     if (![self readDocument:&error]) NSLog(@"Bloodcast config: %@", error.localizedDescription);
+}
+
+// Import once. A synced value always wins over a local preference.
+- (BOOL)importPreferences:(NSUserDefaults *)defaults error:(NSError **)error {
+    if (![self readDocument:error]) return NO;
+    NSMutableDictionary *json = self.document.mutableCopy;
+    NSDictionary *old = [defaults dictionaryForKey:@"LauncherShortcut"];
+    if (!json[@"launcherShortcut"]) {
+        Shortcut *shortcut = [Shortcut key:[old[@"code"] unsignedIntValue] modifiers:[old[@"mods"] unsignedIntValue]];
+        json[@"launcherShortcut"] = shortcut.name ?: @"cmd+space";
+    }
+    if (!json[@"showLauncherOnStartup"]) json[@"showLauncherOnStartup"] = [defaults boolForKey:@"StartHidden"] ? @NO : @YES;
+    if (!json[@"clipboardHistoryEnabled"]) json[@"clipboardHistoryEnabled"] = @NO;
+    if (![json isEqual:self.document] && ![self writeDocument:json error:error]) return NO;
+    if (old) [defaults removeObjectForKey:@"LauncherShortcut"];
+    if ([defaults objectForKey:@"StartHidden"]) [defaults removeObjectForKey:@"StartHidden"];
+    return YES;
 }
 
 // Merge only the changed field with the latest file, preserving unknown keys and other machines' apps.
@@ -97,6 +133,10 @@ static BOOL validDocument(id json) {
         json[key] = value;
     }
     json[@"apps"] = apps;
+    return [self writeDocument:json error:error];
+}
+
+- (BOOL)writeDocument:(NSDictionary *)json error:(NSError **)error {
     NSMutableData *data = [[NSJSONSerialization dataWithJSONObject:json
         options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes
         error:error] mutableCopy];

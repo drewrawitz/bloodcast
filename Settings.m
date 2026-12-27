@@ -1,10 +1,7 @@
 #import "Settings.h"
 #import <Carbon/Carbon.h>
 
-static NSString *const shortcutKey = @"LauncherShortcut";
-static NSDictionary *defaultShortcut(void) {
-    return @{@"code": @(kVK_Space), @"mods": @(cmdKey), @"label": @"⌘ Space"};
-}
+#import "AppConfig.h"
 
 @interface Settings ()
 @property NSWindow *window;
@@ -13,41 +10,75 @@ static NSDictionary *defaultShortcut(void) {
 @property NSSwitch *history;
 @property id monitor;
 @property EventHotKeyRef binding;
-@property(copy) NSDictionary *active;
+@property Shortcut *active;
+@property AppConfig *config;
+@property NSSwitch *startup;
 @end
 
 @implementation Settings
 
-- (instancetype)init {
+- (instancetype)initWithConfig:(AppConfig *)config {
     if ((self = [super init])) {
-        NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:shortcutKey];
-        [self bind:saved ?: defaultShortcut()];
+        _config = config;
+        [self reload];
     }
     return self;
 }
 
-- (NSString *)shortcut { return self.active[@"label"] ?: @"Shortcut unavailable"; }
+- (void)dealloc {
+    if (_binding) UnregisterEventHotKey(_binding);
+}
 
-- (BOOL)bind:(NSDictionary *)candidate {
-    if ([self.active isEqual:candidate]) return YES;
+- (NSString *)shortcut { return self.active.label ?: @"Shortcut unavailable"; }
+
+// Reserve a new shortcut before writing. Keep the old one if either step fails.
+- (BOOL)bind:(Shortcut *)candidate save:(BOOL)save {
+    BOOL same = [self.active.name isEqual:candidate.name];
     EventHotKeyRef ref = NULL;
     EventHotKeyID identifier = {'Bcas', 0};
-    OSStatus status = RegisterEventHotKey([candidate[@"code"] unsignedIntValue],
-        [candidate[@"mods"] unsignedIntValue], identifier, GetApplicationEventTarget(), 0, &ref);
-    if (status != noErr) return NO;
-    if (self.binding) UnregisterEventHotKey(self.binding);
-    self.binding = ref;
-    self.active = candidate;
+    if (!same && RegisterEventHotKey(candidate.code, candidate.modifiers, identifier,
+                                    GetApplicationEventTarget(), 0, &ref) != noErr) {
+        self.message.textColor = NSColor.systemOrangeColor;
+        self.message.stringValue = [candidate.label stringByAppendingString:
+            @" is unavailable. Check Spotlight or another app’s shortcuts, then try again."];
+        return NO;
+    }
+    NSError *error = nil;
+    if (save && ![self.config saveLauncherShortcut:candidate error:&error]) {
+        if (ref) UnregisterEventHotKey(ref);
+        [self report:error];
+        return NO;
+    }
+    if (!same) {
+        if (self.binding) UnregisterEventHotKey(self.binding);
+        self.binding = ref;
+        self.active = candidate;
+        if (self.changed) self.changed();
+    }
     return YES;
 }
 
+- (void)reload {
+    [self bind:self.config.launcherShortcut save:NO];
+    if (self.window && !self.recording) [self update];
+}
+
+- (void)report:(NSError *)error {
+    NSAlert *alert = [NSAlert alertWithError:error];
+    alert.messageText = @"Couldn’t save Bloodcast settings";
+    [alert runModal];
+}
+
 - (void)update {
-    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:shortcutKey] ?: defaultShortcut();
-    self.record.title = self.active ? self.shortcut : saved[@"label"];
-    self.message.textColor = self.active ? NSColor.secondaryLabelColor : NSColor.systemOrangeColor;
-    self.message.stringValue = self.active ?
+    Shortcut *saved = self.config.launcherShortcut;
+    BOOL available = [self.active.name isEqual:saved.name];
+    self.record.title = saved.label;
+    self.message.textColor = available ? NSColor.secondaryLabelColor : NSColor.systemOrangeColor;
+    self.message.stringValue = available ?
         @"Click the shortcut to record a new combination. Press Esc to cancel." :
+        self.active ? [NSString stringWithFormat:@"Saved shortcut unavailable on this Mac. Still using %@.", self.active.label] :
         @"Shortcut unavailable. Check Spotlight in System Settings or record another key combination.";
+    self.startup.state = self.config.showLauncherOnStartup;
     self.history.state = self.historyEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
@@ -61,20 +92,12 @@ static NSDictionary *defaultShortcut(void) {
 
 - (void)windowDidResignKey:(NSNotification *)notification { [self stopRecording]; }
 
-- (void)apply:(NSDictionary *)candidate {
+- (void)apply:(Shortcut *)candidate {
     [self stopRecording];
-    if (![self bind:candidate]) {
-        self.message.textColor = NSColor.systemOrangeColor;
-        self.message.stringValue = [candidate[@"label"] stringByAppendingString:
-            @" is unavailable. Check Spotlight or another app’s shortcuts, then try again."];
-        return;
-    }
-    [NSUserDefaults.standardUserDefaults setObject:candidate forKey:shortcutKey];
-    [self update];
-    self.changed();
+    if ([self bind:candidate save:YES]) [self update];
 }
 
-- (void)resetShortcut { [self apply:defaultShortcut()]; }
+- (void)resetShortcut { [self apply:[Shortcut parse:@"cmd+space"]]; }
 
 - (void)startRecording {
     if (self.monitor) { [self stopRecording]; return; }
@@ -86,20 +109,13 @@ static NSDictionary *defaultShortcut(void) {
         if (event.keyCode == kVK_Escape) { [owner stopRecording]; return nil; }
         NSEventModifierFlags flags = event.modifierFlags;
         UInt32 mods = 0;
-        NSMutableString *name = [NSMutableString string];
-        if (flags & NSEventModifierFlagControl) { mods |= controlKey; [name appendString:@"⌃"]; }
-        if (flags & NSEventModifierFlagOption) { mods |= optionKey; [name appendString:@"⌥"]; }
-        if (flags & NSEventModifierFlagShift) { mods |= shiftKey; [name appendString:@"⇧"]; }
-        if (flags & NSEventModifierFlagCommand) { mods |= cmdKey; [name appendString:@"⌘"]; }
-        NSString *key = [event charactersByApplyingModifiers:0].uppercaseString;
-        BOOL space = event.keyCode == kVK_Space;
-        if (!(mods & (cmdKey | optionKey | controlKey)) ||
-            (!space && (key.length != 1 || ![NSCharacterSet.alphanumericCharacterSet characterIsMember:[key characterAtIndex:0]]))) {
-            NSBeep();
-            return nil;
-        }
-        [name appendFormat:@" %@", space ? @"Space" : key];
-        [owner apply:@{@"code": @(event.keyCode), @"mods": @(mods), @"label": name}];
+        if (flags & NSEventModifierFlagControl) mods |= controlKey;
+        if (flags & NSEventModifierFlagOption) mods |= optionKey;
+        if (flags & NSEventModifierFlagShift) mods |= shiftKey;
+        if (flags & NSEventModifierFlagCommand) mods |= cmdKey;
+        Shortcut *candidate = [Shortcut key:event.keyCode modifiers:mods];
+        if (candidate) [owner apply:candidate];
+        else NSBeep();
         return nil;
     }];
 }
@@ -107,7 +123,11 @@ static NSDictionary *defaultShortcut(void) {
 - (void)toggleRecordingHistory { self.toggleHistory(); [self update]; }
 
 - (void)toggleStartup:(NSSwitch *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:!sender.state forKey:@"StartHidden"];
+    NSError *error = nil;
+    if (![self.config saveShowLauncherOnStartup:sender.state == NSControlStateValueOn error:&error]) {
+        sender.state = self.config.showLauncherOnStartup;
+        [self report:error];
+    }
 }
 
 - (void)manageApplications { self.manageApps(); }
@@ -177,8 +197,7 @@ static NSSwitch *option(NSView *parent, NSString *title, CGFloat y, id target, S
     [keys addSubview:self.message];
 
     NSView *general = group(body, @"Launcher", 165, 98);
-    NSSwitch *startup = option(general, @"Show launcher when Bloodcast starts", 62, self, @selector(toggleStartup:));
-    startup.state = ![NSUserDefaults.standardUserDefaults boolForKey:@"StartHidden"];
+    self.startup = option(general, @"Show launcher when Bloodcast starts", 62, self, @selector(toggleStartup:));
     NSBox *line = [NSBox new];
     line.boxType = NSBoxSeparator;
     line.frame = NSMakeRect(15, 49, 478, 1);

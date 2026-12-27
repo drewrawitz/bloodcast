@@ -1,4 +1,5 @@
 #import "../AppConfig.h"
+#import <Carbon/Carbon.h>
 
 @interface AppConfig (Tests)
 + (NSArray<NSString *> *)parseAliases:(NSString *)input;
@@ -18,8 +19,27 @@ int main(void) {
         NSError *error = nil;
         AppConfig *store = [[AppConfig alloc] initWithFile:config];
         NSCAssert(![fs fileExistsAtPath:config.path], @"startup should be read-only");
+        NSString *suite = NSUUID.UUID.UUIDString;
+        NSUserDefaults *legacy = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        [legacy setObject:@{@"code": @(kVK_ANSI_A), @"mods": @(optionKey | controlKey)} forKey:@"LauncherShortcut"];
+        [legacy setBool:YES forKey:@"StartHidden"];
+        NSCAssert([store importPreferences:legacy error:&error], @"%@", error);
+        NSCAssert([store.launcherShortcut.name isEqual:@"ctrl+opt+a"] && !store.showLauncherOnStartup, @"legacy import");
+        NSCAssert(![legacy objectForKey:@"StartHidden"] && ![legacy objectForKey:@"LauncherShortcut"], @"legacy cleanup");
+        Shortcut *custom = [Shortcut parse:@"cmd+shift+7"];
+        NSCAssert([custom.label isEqual:@"⇧⌘ 7"], @"modifier order");
+        NSCAssert([store saveLauncherShortcut:custom error:&error], @"%@", error);
+        NSCAssert([store saveShowLauncherOnStartup:YES error:&error], @"%@", error);
+        [legacy setBool:YES forKey:@"StartHidden"];
+        [legacy setObject:@{@"code": @(kVK_Space), @"mods": @(cmdKey)} forKey:@"LauncherShortcut"];
+        NSCAssert([store importPreferences:legacy error:&error], @"%@", error);
+        [legacy removePersistentDomainForName:suite];
+        for (NSString *name in @[@"space", @"shift+a", @"cmd+cmd+a", @"cmd+", @"ctrl+unknown"])
+            NSCAssert(![Shortcut parse:name], @"invalid shortcut %@", name);
         NSCAssert([store saveValue:aliases key:@"aliases" identifier:mail error:&error], @"%@", error);
         AppConfig *reopened = [[AppConfig alloc] initWithFile:config];
+        NSCAssert(reopened.showLauncherOnStartup && [reopened.launcherShortcut.name isEqual:@"shift+cmd+7"],
+                  @"synced values must win and survive unrelated edits");
         NSCAssert([[reopened aliasesFor:mail] isEqual:aliases], @"aliases did not persist");
 
         NSURL *link = [root URLByAppendingPathComponent:@"symlink.json"];
@@ -44,7 +64,7 @@ int main(void) {
         NSMutableDictionary *expected = edited.mutableCopy;
         expected[@"clipboardHistoryEnabled"] = @NO;
         NSCAssert([actual isEqual:expected], @"unrelated edits lost");
-        for (NSString *invalid in @[@"{", @"{\"clipboardHistoryEnabled\":1}", @"{\"clipboardHistoryEnabled\":\"true\"}", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
+        for (NSString *invalid in @[@"{", @"{\"launcherShortcut\":\"shift+space\"}", @"{\"showLauncherOnStartup\":1}", @"{\"clipboardHistoryEnabled\":1}", @"{\"clipboardHistoryEnabled\":\"true\"}", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
             NSCAssert([invalid writeToURL:config atomically:YES encoding:NSUTF8StringEncoding error:&error], @"%@", error);
             NSCAssert(![store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"invalid config was overwritten");
             NSCAssert([[store aliasesFor:mail] isEqual:aliases], @"last good config unavailable");

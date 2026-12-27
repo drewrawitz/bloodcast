@@ -23,16 +23,22 @@ If Spotlight takes ⌘ Space, choose a different shortcut or change the Spotligh
 
 Settings also lets you show the launcher at startup, refresh indexed applications and enable clipboard history. The `clipboardHistoryEnabled` boolean defaults to false and persists across restarts. Only the preference is saved.
 
-## App aliases and hidden apps
+## Dotfiles and application settings
 
 Right-click an app result and choose **Edit Aliases…**. Enter comma-separated names such as `mail, email` for Mimestream. Exact aliases take priority over app names. Clear the field to remove the aliases. **Hide from Search** removes an app from results. Use **Settings > Application index > Manage…** to restore hidden apps or reveal the configuration file in Finder.
 
-Bloodcast stores these choices in `~/.config/bloodcast/config.json`, or `$XDG_CONFIG_HOME/bloodcast/config.json` when the app receives an absolute XDG path. The first edit or **Reveal Configuration in Finder** creates the file. You can symlink it to a file in your dotfiles repository. Changes are read each time the launcher opens. The file contains app preferences only. Shortcut and startup preferences remain in macOS user defaults.
+Bloodcast stores these choices in `~/.config/bloodcast/config.json`, or `$XDG_CONFIG_HOME/bloodcast/config.json` when the app receives an absolute XDG path. The first edit or **Reveal Configuration in Finder** creates the file. You can symlink it to a file in your dotfiles repository. Bloodcast reads the file at startup and whenever you open the launcher or Settings. Existing JSON values take precedence when importing older macOS preferences.
+
+- `launcherShortcut` defaults to `cmd+space`. Combine `cmd`, `opt` or `ctrl` with optional `shift` and a letter, digit or `space`. Key names use physical US keyboard positions. If a shortcut is unavailable on one Mac, open Settings from the menu bar. The conflict leaves the shared file unchanged.
+- `showLauncherOnStartup` defaults to true and controls whether the panel opens when Bloodcast starts.
+- `clipboardHistoryEnabled` defaults to false. Enabling this in a synced file enables local capture on each Mac using that file. Clipboard contents and active timers stay local and clear on quit.
 
 Each key under `apps` is the app’s bundle identifier, falling back to the app filename if there is no identifier. For example, this configuration gives Mimestream two aliases and hides Apple Mail.
 
 ```json
 {
+  "launcherShortcut": "cmd+space",
+  "showLauncherOnStartup": true,
   "clipboardHistoryEnabled": true,
   "apps": {
     "com.mimestream.Mimestream": { "aliases": ["mail", "email"] },

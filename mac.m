@@ -243,10 +243,13 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         if (RegisterEventHotKey(keys[i], controlKey | cmdKey, ident,
                                 GetApplicationEventTarget(), 0, &ref) != noErr) [busy addObject:names[i]];
     }
-    self.settings = [Settings new];
+    self.config = [AppConfig new];
+    NSError *migrationError = nil;
+    if (![self.config importPreferences:NSUserDefaults.standardUserDefaults error:&migrationError])
+        alert(@"Couldn’t load Bloodcast preferences", migrationError.localizedDescription);
+    self.settings = [[Settings alloc] initWithConfig:self.config];
     self.settings.conflicts = [busy componentsJoinedByString:@"  "];
     __weak Launcher *owner = self;
-    self.config = [AppConfig new];
     [self setRecording:self.config.clipboardHistoryEnabled];
     self.config.changed = ^(NSString *message) {
         if (owner.panel.visible) [owner refresh];
@@ -259,7 +262,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.settings.refreshApps = ^{ owner.apps = applications(); };
     [self updateTooltip];
     self.apps = applications();
-    if (![NSUserDefaults.standardUserDefaults boolForKey:@"StartHidden"]) [self toggle];
+    if (self.config.showLauncherOnStartup) [self toggle];
 }
 
 - (void)updateTooltip {
@@ -287,6 +290,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)reloadConfig {
     BOOL previous = self.config.clipboardHistoryEnabled;
     [self.config reload];
+    [self.settings reload];
     if (previous != self.config.clipboardHistoryEnabled) [self setRecording:self.config.clipboardHistoryEnabled];
 }
 
