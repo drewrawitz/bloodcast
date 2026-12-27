@@ -9,7 +9,15 @@ app: build/Bloodcast.icns
 	cp resources/Info.plist $(APP)/Contents/
 	cp bloodcast $(APP)/Contents/MacOS/Bloodcast.new
 	mv -f $(APP)/Contents/MacOS/Bloodcast.new $(APP)/Contents/MacOS/Bloodcast
-	codesign --force --sign - $(APP)
+	@set -eu; cert="$$HOME/Library/Application Support/Bloodcast/signing.pem"; id=-; \
+	if test -e "$$cert" || test -L "$$cert"; then \
+		name=$$(/usr/bin/openssl x509 -in "$$cert" -noout -subject -issuer -nameopt RFC2253); \
+		expected=$$(printf 'subject= CN=Bloodcast Local Development\nissuer= CN=Bloodcast Local Development'); \
+		if test "$$name" != "$$expected"; then echo "Refusing non-Bloodcast signing identity" >&2; exit 1; fi; \
+		id=$$(/usr/bin/openssl x509 -in "$$cert" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':'); \
+		test "$${#id}" = 40; \
+	fi; \
+	/usr/bin/codesign --force --sign "$$id" $(APP)
 	codesign --verify --strict $(APP)
 
 run: app

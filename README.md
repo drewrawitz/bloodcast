@@ -104,7 +104,7 @@ Bloodcast remembers your preference. Clips stay in memory and disappear when you
 | <kbd>⌃ ⌘ →</kbd> | Last third |
 | <kbd>⌃ ⌘ Space</kbd> | Maximize within the visible desktop |
 
-Window commands need **System Settings → Privacy & Security → Accessibility** access. Grant it to Bloodcast and retry the command. macOS may ask again after a local rebuild. Some apps enforce minimum window sizes.
+Window commands need **System Settings → Privacy & Security → Accessibility** access. Grant it to Bloodcast and retry the command. If you rebuild often, [local signing](#local-signing) can preserve that grant. Some apps enforce minimum window sizes.
 
 ## Dotfiles
 
@@ -149,4 +149,12 @@ make test-clipboard  # Image and text round trips on a private macOS pasteboard
 make app             # Build the app without launching it
 ```
 
-Quit the running copy before rebuilding. Bloodcast uses ad hoc signing (`codesign --sign -`) and verifies the resulting app locally. No developer certificate is required.
+Quit the running copy before rebuilding.
+
+### Local signing
+
+By default, `make app` signs ad hoc. This requires no developer account, but macOS may ask for Accessibility access again when the executable changes.
+
+For a stable identity on one Mac, create a self-signed **Code Signing** certificate named exactly `Bloodcast Local Development` in your login keychain. Use only that common name for the subject. Limit its trust to code signing for your user account. Export the public certificate in PEM format to `~/Library/Application Support/Bloodcast/signing.pem`. Keep the private key in Keychain.
+
+The build uses the fingerprint of that specific certificate. It never searches for a developer account or picks another signing identity. An invalid certificate or missing private key stops the build. Keep the certificate file in place and use the same `build/Bloodcast.app` path. Grant Accessibility once after switching identities.
