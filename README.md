@@ -16,6 +16,10 @@
   <a href="#development">Development</a>
 </p>
 
+> **Bloodcast is personal software.** I build it for the way I use my Mac. I’m sharing it under the [MIT License](LICENSE) so you can make it your own.
+>
+> I encourage you to clone it and adapt it to your workflow. Change the shortcuts, cut features you don’t need, and add your own. Please don’t open issues or submit pull requests here.
+
 <p align="center">
   <img src="docs/screenshots/launcher.png" width="660" alt="Bloodcast launcher showing clipboard history, Caffeinate, Settings and window commands">
 </p>
