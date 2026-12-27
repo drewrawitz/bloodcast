@@ -33,8 +33,18 @@
     return identifier ? self.document[@"apps"][identifier][@"aliases"] ?: @[] : @[];
 }
 
+- (BOOL)clipboardHistoryEnabled {
+    return [self.document[@"clipboardHistoryEnabled"] boolValue];
+}
+
+- (BOOL)saveClipboardHistoryEnabled:(BOOL)enabled error:(NSError **)error {
+    return [self saveValue:@(enabled) key:@"clipboardHistoryEnabled" identifier:nil error:error];
+}
+
 static BOOL validDocument(id json) {
     if (![json isKindOfClass:NSDictionary.class]) return NO;
+    id history = json[@"clipboardHistoryEnabled"];
+    if (history && CFGetTypeID((__bridge CFTypeRef)history) != CFBooleanGetTypeID()) return NO;
     NSDictionary *apps = json[@"apps"];
     if (apps && ![apps isKindOfClass:NSDictionary.class]) return NO;
     for (NSString *key in apps) {
@@ -61,7 +71,7 @@ static BOOL validDocument(id json) {
     if (!json) return NO;
     if (!validDocument(json)) {
         *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError userInfo:@{
-            NSLocalizedDescriptionKey: @"Expected an apps object with optional aliases (array of strings) and hidden (boolean) per application."
+            NSLocalizedDescriptionKey: @"Expected a boolean clipboardHistoryEnabled and an apps object with optional aliases (array of strings) and hidden (boolean) per application."
         }];
         return NO;
     }
@@ -83,6 +93,8 @@ static BOOL validDocument(id json) {
         NSMutableDictionary *app = [apps[identifier] mutableCopy] ?: [NSMutableDictionary dictionary];
         app[key] = value;
         apps[identifier] = app.count ? app : nil;
+    } else if (key) {
+        json[key] = value;
     }
     json[@"apps"] = apps;
     NSMutableData *data = [[NSJSONSerialization dataWithJSONObject:json

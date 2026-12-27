@@ -247,6 +247,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.settings.conflicts = [busy componentsJoinedByString:@"  "];
     __weak Launcher *owner = self;
     self.config = [AppConfig new];
+    [self setRecording:self.config.clipboardHistoryEnabled];
     self.config.changed = ^(NSString *message) {
         if (owner.panel.visible) [owner refresh];
         showToast(message);
@@ -283,7 +284,14 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
                            inView:self.status.button];
 }
 
+- (void)reloadConfig {
+    BOOL previous = self.config.clipboardHistoryEnabled;
+    [self.config reload];
+    if (previous != self.config.clipboardHistoryEnabled) [self setRecording:self.config.clipboardHistoryEnabled];
+}
+
 - (void)showSettings {
+    [self reloadConfig];
     [self.panel orderOut:nil];
     [self.settings show];
 }
@@ -393,7 +401,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)toggle {
     if (self.panel.visible) { [self.panel orderOut:nil]; return; }
     [self resetInterval];
-    [self.config reload];
+    [self reloadConfig];
     self.target = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     self.clips = NO;
     self.search.stringValue = @"";
@@ -467,7 +475,21 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 }
 
 - (void)toggleHistory {
-    if (self.poll) {
+    BOOL enable = !self.poll;
+    // A failed settings write must never prevent the user from stopping capture.
+    if (!enable) [self setRecording:NO];
+    NSError *error = nil;
+    if (![self.config saveClipboardHistoryEnabled:enable error:&error]) {
+        alert(enable ? @"Couldn’t enable clipboard history" : @"History stopped, but the change couldn’t be saved",
+              error.localizedDescription);
+        return;
+    }
+    if (enable) [self setRecording:YES];
+}
+
+- (void)setRecording:(BOOL)enabled {
+    if (enabled == (self.poll != nil)) return;
+    if (!enabled) {
         [self.poll invalidate];
         self.poll = nil;
         [self.history clear];
@@ -568,7 +590,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     NSMutableArray<Entry *> *results = [NSMutableArray array];
     if (self.clips) {
         if (!self.poll) {
-            [results addObject:entry(@"Enable Clipboard History", @"Text and images · until quit", @"clipboard", ^{
+            [results addObject:entry(@"Enable Clipboard History", @"Text and images", @"clipboard", ^{
                 [owner toggleHistory];
                 [owner refresh];
             })];

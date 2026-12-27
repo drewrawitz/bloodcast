@@ -192,8 +192,8 @@ static NSSwitch *option(NSView *parent, NSString *title, CGFloat y, id target, S
     [general addSubview:manage];
 
     NSView *clipboard = group(body, @"Clipboard", 42, 76);
-    self.history = option(clipboard, @"Keep clipboard history for this session", 40, self, @selector(toggleRecordingHistory));
-    text(clipboard, @"Up to 100 text or image clips in memory. Turning this off clears them.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
+    self.history = option(clipboard, @"Enable clipboard history", 40, self, @selector(toggleRecordingHistory));
+    text(clipboard, @"Clips clear on quit. Bloodcast remembers this setting.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
     text(body, self.conflicts.length ? [@"Window shortcuts unavailable   " stringByAppendingString:self.conflicts] : @"", 28, 11, 12, NO).textColor = NSColor.systemOrangeColor;
     [self.window center];
 }

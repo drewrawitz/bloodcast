@@ -29,13 +29,22 @@ int main(void) {
         NSData *contents = [NSJSONSerialization dataWithJSONObject:edited options:0 error:&error];
         NSCAssert([contents writeToURL:config options:NSDataWritingAtomic error:&error], @"%@", error);
         NSCAssert([store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"%@", error);
+        NSCAssert(!store.clipboardHistoryEnabled, @"missing preference defaults off");
+        NSCAssert([store saveClipboardHistoryEnabled:YES error:&error], @"%@", error);
+        AppConfig *restart = [[AppConfig alloc] initWithFile:link];
+        NSCAssert(restart.clipboardHistoryEnabled && [restart isHidden:mail], @"lost preference on restart");
+        NSCAssert([restart saveClipboardHistoryEnabled:NO error:&error], @"%@", error);
+        [store reload];
+        NSCAssert(!store.clipboardHistoryEnabled, @"disable did not persist");
         NSCAssert([fs destinationOfSymbolicLinkAtPath:link.path error:&error], @"symlink was lost");
         [reopened reload];
         NSCAssert([reopened isHidden:mail], @"target not updated");
         NSCAssert([store saveValue:nil key:@"hidden" identifier:mail error:&error], @"%@", error);
         NSDictionary *actual = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:config] options:0 error:&error];
-        NSCAssert([actual isEqual:edited], @"unrelated edits lost");
-        for (NSString *invalid in @[@"{", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
+        NSMutableDictionary *expected = edited.mutableCopy;
+        expected[@"clipboardHistoryEnabled"] = @NO;
+        NSCAssert([actual isEqual:expected], @"unrelated edits lost");
+        for (NSString *invalid in @[@"{", @"{\"clipboardHistoryEnabled\":1}", @"{\"clipboardHistoryEnabled\":\"true\"}", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
             NSCAssert([invalid writeToURL:config atomically:YES encoding:NSUTF8StringEncoding error:&error], @"%@", error);
             NSCAssert(![store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"invalid config was overwritten");
             NSCAssert([[store aliasesFor:mail] isEqual:aliases], @"last good config unavailable");
