@@ -1,0 +1,117 @@
+namespace bloodcast
+
+priv extern service Mac {
+    fn run() = "bc_run"
+}
+
+pub fn main() {
+    provide { Mac } {
+        Mac.run()
+    }
+}
+
+// Inputs from AppKit are already trimmed and case folded.
+@export("bc_rank")
+pub fn rank(name: [u8], query: [u8]) -> u64 {
+    if query.len() == 0 { return 1 }
+    if name.len() < query.len() { return 0 }
+    let matched: u64 = 0
+    let score: u64 = 1
+    let last: u64 = 0
+    for i in 0..name.len() {
+        if name[i] != query[matched] { continue }
+        if i == 0 { score += 100 }
+        else if name[i - 1] == ' ' { score += 25 }
+        if i == last { score += 10 }
+        last = i + 1
+        matched += 1
+        if matched == query.len() {
+            if name.len() == matched { return 1000 + score }
+            return score
+        }
+    }
+    0
+}
+
+// A bare number means minutes. Zero denotes an invalid timer.
+@export("bc_duration")
+pub fn duration(input: [u8]) -> u64 {
+    let s = std.text.from_utf8_slice(input) ?? ""
+    if s.is_empty() { return 0 }
+    let unit = s.byte(s.len() - 1)
+    let scale: u64 = if unit == 'h' { 3600 } else if unit == 's' { 1 } else { 60 }
+    let end = if unit == 'h' || unit == 'm' || unit == 's' { s.len() - 1 } else { s.len() }
+    let n = std.num.parse_u64(s[0..end].trim()) ?? 0
+    if n > 31536000 / scale { return 0 }
+    n * scale
+}
+
+test "rank exact, start, word boundary and subsequence" {
+    assert rank("mail", "mail") > rank("mailbox", "mail")
+    assert rank("mailbox", "mail") > rank("apple mail", "mail")
+    assert rank("apple mail", "mail") > rank("email", "mail")
+    assert rank("visual studio code", "vsc") > 0
+    assert rank("mail", "mia") == 0
+}
+
+test "timer units and bounds" {
+    assert duration("45") == 2700
+    assert duration("2 h") == 7200
+    assert duration("5s") == 5
+    assert duration("0") == 0
+    assert duration("99999999999999h") == 0
+    assert duration("☕") == 0
+}
+
+// Round each shared edge once so widths that aren't divisible by three still tile.
+@export("bc_edge")
+pub fn edge(width: u64, index: u64) -> u64 {
+    if index >= 3 { return width }
+    (width / 3) * index + ((width % 3) * index + 1) / 3
+}
+
+test "thirds cover the usable screen with no missing points" {
+    assert edge(1512, 1) == 504
+    assert edge(1513, 2) == 1009
+    assert edge(1514, 1) == 505
+    for width in 800..5000 {
+        let left = edge(width, 1)
+        let right = edge(width, 2)
+        assert edge(width, 0) == 0 && edge(width, 3) == width
+        assert left == width - right
+        assert right - left >= width / 3 && right - left <= width / 3 + 1
+    }
+}
+
+// Inline inputs use whole units. Zero means empty or invalid, never indefinite.
+@export("bc_interval")
+pub fn interval(hours: [u8], minutes: [u8], seconds: [u8]) -> u64 {
+    let h = component(hours, 8760) ?? 8761
+    let m = component(minutes, 59) ?? 60
+    let s = component(seconds, 59) ?? 60
+    if h > 8760 || m > 59 || s > 59 { return 0 }
+    let total = h * 3600 + m * 60 + s
+    if total > 31536000 { return 0 }
+    total
+}
+
+priv fn component(input: [u8], limit: u64) -> u64 fails { std.Malformed } {
+    let value: u64 = 0
+    for i in 0..input.len() {
+        let c = input[i]
+        if c < '0' || c > '9' { fail std.Malformed { at: i } }
+        value = value * 10 + (c - '0').to_u64()
+        if value > limit { fail std.Malformed { at: i } }
+    }
+    value
+}
+
+test "inline timer combines whole units and rejects invalid input" {
+    assert interval("1", "02", "03") == 3723
+    assert interval("", "", "45") == 45
+    assert interval("", "", "") == 0
+    assert interval("8760", "", "1") == 0
+    assert interval("1", "60", "") == 0
+    assert interval("1", "", "-1") == 0
+    assert interval("99999999999999999999", "", "") == 0
+}

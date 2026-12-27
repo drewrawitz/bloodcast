@@ -1,0 +1,14 @@
+Package {
+    name: "bloodcast"
+    version: "0.1.0"
+    entry: "bloodcast.main"
+    ffi: Ffi {
+        symbols: ["bc_*"]
+        macos: Link {
+            c_sources: ["mac.m", "Settings.m"]
+            include_dirs: ["."]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Carbon", "ApplicationServices", "IOKit"]
+        }
+    }
+}

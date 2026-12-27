@@ -1,0 +1,198 @@
+#import "Settings.h"
+#import <Carbon/Carbon.h>
+
+static NSString *const shortcutKey = @"LauncherShortcut";
+static NSDictionary *defaultShortcut(void) {
+    return @{@"code": @(kVK_Space), @"mods": @(cmdKey), @"label": @"⌘ Space"};
+}
+
+@interface Settings ()
+@property NSWindow *window;
+@property NSButton *record;
+@property NSTextField *message;
+@property NSSwitch *history;
+@property id monitor;
+@property EventHotKeyRef binding;
+@property(copy) NSDictionary *active;
+@end
+
+@implementation Settings
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:shortcutKey];
+        [self bind:saved ?: defaultShortcut()];
+    }
+    return self;
+}
+
+- (NSString *)shortcut { return self.active[@"label"] ?: @"Shortcut unavailable"; }
+
+- (BOOL)bind:(NSDictionary *)candidate {
+    if ([self.active isEqual:candidate]) return YES;
+    EventHotKeyRef ref = NULL;
+    EventHotKeyID identifier = {'Bcas', 0};
+    OSStatus status = RegisterEventHotKey([candidate[@"code"] unsignedIntValue],
+        [candidate[@"mods"] unsignedIntValue], identifier, GetApplicationEventTarget(), 0, &ref);
+    if (status != noErr) return NO;
+    if (self.binding) UnregisterEventHotKey(self.binding);
+    self.binding = ref;
+    self.active = candidate;
+    return YES;
+}
+
+- (void)update {
+    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:shortcutKey] ?: defaultShortcut();
+    self.record.title = self.active ? self.shortcut : saved[@"label"];
+    self.message.textColor = self.active ? NSColor.secondaryLabelColor : NSColor.systemOrangeColor;
+    self.message.stringValue = self.active ?
+        @"Click the shortcut to record a new combination. Press Esc to cancel." :
+        @"Shortcut unavailable. Check Spotlight in System Settings or record another key combination.";
+    self.history.state = self.historyEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (BOOL)recording { return self.monitor != nil; }
+
+- (void)stopRecording {
+    if (self.monitor) [NSEvent removeMonitor:self.monitor];
+    self.monitor = nil;
+    [self update];
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification { [self stopRecording]; }
+
+- (void)apply:(NSDictionary *)candidate {
+    [self stopRecording];
+    if (![self bind:candidate]) {
+        self.message.textColor = NSColor.systemOrangeColor;
+        self.message.stringValue = [candidate[@"label"] stringByAppendingString:
+            @" is unavailable. Check Spotlight or another app’s shortcuts, then try again."];
+        return;
+    }
+    [NSUserDefaults.standardUserDefaults setObject:candidate forKey:shortcutKey];
+    [self update];
+    self.changed();
+}
+
+- (void)resetShortcut { [self apply:defaultShortcut()]; }
+
+- (void)startRecording {
+    if (self.monitor) { [self stopRecording]; return; }
+    self.record.title = @"Press shortcut…";
+    self.message.textColor = NSColor.secondaryLabelColor;
+    self.message.stringValue = @"Use ⌘, ⌥ or ⌃ with a letter, number or Space. Esc cancels.";
+    __weak Settings *owner = self;
+    self.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        if (event.keyCode == kVK_Escape) { [owner stopRecording]; return nil; }
+        NSEventModifierFlags flags = event.modifierFlags;
+        UInt32 mods = 0;
+        NSMutableString *name = [NSMutableString string];
+        if (flags & NSEventModifierFlagControl) { mods |= controlKey; [name appendString:@"⌃"]; }
+        if (flags & NSEventModifierFlagOption) { mods |= optionKey; [name appendString:@"⌥"]; }
+        if (flags & NSEventModifierFlagShift) { mods |= shiftKey; [name appendString:@"⇧"]; }
+        if (flags & NSEventModifierFlagCommand) { mods |= cmdKey; [name appendString:@"⌘"]; }
+        NSString *key = [event charactersByApplyingModifiers:0].uppercaseString;
+        BOOL space = event.keyCode == kVK_Space;
+        if (!(mods & (cmdKey | optionKey | controlKey)) ||
+            (!space && (key.length != 1 || ![NSCharacterSet.alphanumericCharacterSet characterIsMember:[key characterAtIndex:0]]))) {
+            NSBeep();
+            return nil;
+        }
+        [name appendFormat:@" %@", space ? @"Space" : key];
+        [owner apply:@{@"code": @(event.keyCode), @"mods": @(mods), @"label": name}];
+        return nil;
+    }];
+}
+
+- (void)toggleRecordingHistory { self.toggleHistory(); [self update]; }
+
+- (void)toggleStartup:(NSSwitch *)sender {
+    [NSUserDefaults.standardUserDefaults setBool:!sender.state forKey:@"StartHidden"];
+}
+
+- (void)rescan:(NSButton *)sender {
+    self.refreshApps();
+    sender.title = @"Refreshed";
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        sender.title = @"Refresh";
+    });
+}
+
+static NSTextField *text(NSView *parent, NSString *value, CGFloat x, CGFloat y, CGFloat size, BOOL heading) {
+    NSTextField *label = [NSTextField labelWithString:value];
+    label.font = [NSFont systemFontOfSize:size weight:heading ? NSFontWeightSemibold : NSFontWeightRegular];
+    label.frame = NSMakeRect(x, y, parent.frame.size.width - x - 14, size + 6);
+    [parent addSubview:label];
+    return label;
+}
+
+static NSView *group(NSView *parent, NSString *name, CGFloat y, CGFloat height) {
+    text(parent, name, 28, y + height + 8, 14, YES);
+    NSView *card = [[NSView alloc] initWithFrame:NSMakeRect(26, y, 508, height)];
+    card.wantsLayer = YES;
+    card.layer.cornerRadius = 11;
+    card.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.055].CGColor;
+    [parent addSubview:card];
+    return card;
+}
+
+static NSSwitch *option(NSView *parent, NSString *title, CGFloat y, id target, SEL action) {
+    text(parent, title, 15, y + 1, 14, NO);
+    NSSwitch *control = [[NSSwitch alloc] initWithFrame:NSMakeRect(448, y, 44, 24)];
+    control.target = target;
+    control.action = action;
+    [control setAccessibilityLabel:title];
+    [parent addSubview:control];
+    return control;
+}
+
+- (void)buildWindow {
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 462)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    self.window.releasedWhenClosed = NO;
+    self.window.title = @"Bloodcast Settings";
+    self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    self.window.delegate = self;
+    NSView *body = self.window.contentView;
+    body.wantsLayer = YES;
+    body.layer.backgroundColor = [NSColor colorWithSRGBRed:0.135 green:0.134 blue:0.148 alpha:1].CGColor;
+    NSView *keys = group(body, @"Global Shortcut", 311, 96);
+    text(keys, @"Show Launcher", 15, 61, 14, NO);
+    self.record = [NSButton buttonWithTitle:@"Record" target:self action:@selector(startRecording)];
+    self.record.frame = NSMakeRect(253, 54, 152, 32);
+    [keys addSubview:self.record];
+    NSButton *reset = [NSButton buttonWithTitle:@"Reset" target:self action:@selector(resetShortcut)];
+    reset.frame = NSMakeRect(415, 54, 78, 32);
+    reset.toolTip = @"Restore ⌘ Space";
+    [keys addSubview:reset];
+    self.message = [NSTextField wrappingLabelWithString:@""];
+    self.message.frame = NSMakeRect(15, 8, 478, 36);
+    self.message.font = [NSFont systemFontOfSize:13];
+    [keys addSubview:self.message];
+
+    NSView *general = group(body, @"Launcher", 165, 98);
+    NSSwitch *startup = option(general, @"Show launcher when Bloodcast starts", 62, self, @selector(toggleStartup:));
+    startup.state = ![NSUserDefaults.standardUserDefaults boolForKey:@"StartHidden"];
+    NSBox *line = [NSBox new];
+    line.boxType = NSBoxSeparator;
+    line.frame = NSMakeRect(15, 49, 478, 1);
+    [general addSubview:line];
+    text(general, @"Application index", 15, 15, 14, NO);
+    NSButton *rescan = [NSButton buttonWithTitle:@"Refresh" target:self action:@selector(rescan:)];
+    rescan.frame = NSMakeRect(383, 7, 110, 33);
+    [general addSubview:rescan];
+
+    NSView *clipboard = group(body, @"Clipboard", 42, 76);
+    self.history = option(clipboard, @"Keep clipboard history for this session", 40, self, @selector(toggleRecordingHistory));
+    text(clipboard, @"Up to 100 text clips in memory. Turning this off clears them.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
+    text(body, self.conflicts.length ? [@"Window shortcuts unavailable   " stringByAppendingString:self.conflicts] : @"", 28, 11, 12, NO).textColor = NSColor.systemOrangeColor;
+    [self.window center];
+}
+
+- (void)show {
+    if (!self.window) [self buildWindow];
+    [self stopRecording];
+    [NSApp activate];
+    [self.window makeKeyAndOrderFront:nil];
+}
+@end

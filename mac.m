@@ -1,0 +1,655 @@
+#import "Settings.h"
+#import <Carbon/Carbon.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
+
+extern uint64_t bc_interval(const char *, size_t, const char *, size_t, const char *, size_t);
+extern uint64_t bc_edge(uint64_t, uint64_t);
+extern uint64_t bc_rank(const char *, size_t, const char *, size_t);
+extern uint64_t bc_duration(const char *, size_t);
+extern bool bc_calculate(const char *, size_t, double *, size_t);
+
+static NSString *fold(NSString *s) {
+    return [s.lowercaseString stringByFoldingWithOptions:NSDiacriticInsensitiveSearch
+                                                 locale:NSLocale.currentLocale];
+}
+
+@interface Panel : NSPanel
+@end
+@implementation Panel
+- (BOOL)canBecomeKeyWindow { return YES; }
+@end
+
+@interface ResultRow : NSTableRowView
+@end
+@implementation ResultRow
+- (void)drawSelectionInRect:(NSRect)dirtyRect {
+    [[NSColor colorWithWhite:1 alpha:0.12] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0, 1) xRadius:9 yRadius:9] fill];
+}
+@end
+
+@interface Entry : NSObject
+@property(copy) NSString *title, *detail, *symbol, *key;
+@property NSURL *url;
+@property(copy) void (^action)(void);
+@property uint64_t score;
+@property BOOL keepOpen;
+@end
+@implementation Entry
+@end
+
+static Entry *entry(NSString *title, NSString *detail, NSString *symbol, void (^action)(void)) {
+    Entry *e = [Entry new];
+    e.title = title;
+    e.key = fold(title);
+    e.detail = detail;
+    e.symbol = symbol;
+    e.action = action;
+    return e;
+}
+
+static NSArray<Entry *> *applications(void) {
+    NSFileManager *fs = NSFileManager.defaultManager;
+    NSMutableDictionary *apps = [NSMutableDictionary dictionary];
+    for (NSString *root in @[@"~/Applications", @"/Applications", @"/System/Applications",
+                             @"/System/Library/CoreServices"]) {
+        NSURL *dir = [NSURL fileURLWithPath:root.stringByExpandingTildeInPath];
+        NSDirectoryEnumerator *files = [fs enumeratorAtURL:dir includingPropertiesForKeys:nil
+            options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants
+            errorHandler:nil];
+        for (NSURL *url in files) {
+            if (files.level > 2) { [files skipDescendants]; continue; }
+            if (![url.pathExtension.lowercaseString isEqual:@"app"]) continue;
+            if ([root hasSuffix:@"CoreServices"] && ![url.lastPathComponent isEqual:@"Finder.app"]) continue;
+            NSString *name = [fs displayNameAtPath:url.path];
+            if ([name hasSuffix:@".app"]) name = name.stringByDeletingPathExtension;
+            if (apps[name] || [name isEqual:@"Bloodcast"]) continue;
+            Entry *e = entry(name, @"Application", nil, nil);
+            e.url = url;
+            apps[name] = e;
+        }
+    }
+    return [apps.allValues sortedArrayUsingComparator:^NSComparisonResult(Entry *a, Entry *b) {
+        return [a.title localizedStandardCompare:b.title];
+    }];
+}
+
+static NSTextField *label(NSRect frame, CGFloat size, NSFontWeight weight, NSColor *color) {
+    NSTextField *field = [NSTextField labelWithString:@""];
+    field.frame = frame;
+    field.font = [NSFont systemFontOfSize:size weight:weight];
+    field.textColor = color;
+    field.lineBreakMode = NSLineBreakByTruncatingTail;
+    field.usesSingleLineMode = YES;
+    return field;
+}
+
+static NSImage *icon(NSString *symbol) {
+    return [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+}
+
+static void alert(NSString *title, NSString *info) {
+    NSAlert *a = [NSAlert new];
+    a.messageText = title;
+    a.informativeText = info;
+    [a runModal];
+}
+
+// Accessibility uses a top-left origin on the primary screen. AppKit uses bottom-left.
+static void placeWindow(pid_t pid, NSUInteger slot) {
+    if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
+        (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES })) return;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    CFTypeRef window = NULL, position = NULL, size = NULL;
+    AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window);
+    CFRelease(app);
+    CGPoint point;
+    CGSize dimensions;
+    BOOL ok = window &&
+        AXUIElementCopyAttributeValue(window, kAXPositionAttribute, &position) == kAXErrorSuccess &&
+        AXUIElementCopyAttributeValue(window, kAXSizeAttribute, &size) == kAXErrorSuccess &&
+        AXValueGetValue(position, kAXValueCGPointType, &point) &&
+        AXValueGetValue(size, kAXValueCGSizeType, &dimensions);
+    if (ok) {
+        CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+        NSRect current = NSMakeRect(point.x, top - point.y - dimensions.height, dimensions.width, dimensions.height);
+        CGFloat best = -1;
+        NSRect target = NSZeroRect;
+        for (NSScreen *screen in NSScreen.screens) {
+            NSRect hit = NSIntersectionRect(screen.frame, current);
+            if (hit.size.width * hit.size.height > best) {
+                best = hit.size.width * hit.size.height;
+                target = screen.visibleFrame;
+            }
+        }
+        if (slot < 3) {
+            CGFloat left = bc_edge(target.size.width, slot);
+            target.origin.x += left;
+            target.size.width = bc_edge(target.size.width, slot + 1) - left;
+        }
+        point = CGPointMake(target.origin.x, top - NSMaxY(target));
+        AXValueRef p = AXValueCreate(kAXValueCGPointType, &point);
+        AXValueRef s = AXValueCreate(kAXValueCGSizeType, &target.size);
+        AXUIElementSetAttributeValue(window, kAXSizeAttribute, s);
+        AXError moved = AXUIElementSetAttributeValue(window, kAXPositionAttribute, p);
+        AXError resized = AXUIElementSetAttributeValue(window, kAXSizeAttribute, s);
+        ok = moved == kAXErrorSuccess && resized == kAXErrorSuccess;
+        CFRelease(p);
+        CFRelease(s);
+    }
+    if (window) CFRelease(window);
+    if (position) CFRelease(position);
+    if (size) CFRelease(size);
+    if (!ok) NSBeep();
+}
+
+@interface Launcher : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDelegate,
+                               NSTableViewDataSource, NSWindowDelegate>
+@property Panel *panel;
+@property NSTextField *search, *footer, *hint, *empty;
+@property NSTableView *table;
+@property NSStatusItem *status;
+@property NSArray<Entry *> *apps, *rows;
+@property NSMutableArray<NSString *> *history;
+@property NSTimer *poll, *timer;
+@property NSInteger change;
+@property BOOL clips;
+@property IOPMAssertionID assertion;
+@property pid_t target;
+@property Settings *settings;
+@property NSArray<NSTextField *> *units;
+@property NSImageView *cup;
+- (void)toggle;
+@end
+
+static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) {
+    (void)next;
+    EventHotKeyID key;
+    OSStatus result = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
+                                        NULL, sizeof(key), NULL, &key);
+    if (result || key.signature != 'Bcas') return eventNotHandledErr;
+    Launcher *launcher = (__bridge Launcher *)context;
+    if (launcher.settings.recording) {
+        [launcher.settings stopRecording];
+        NSBeep();
+        return noErr;
+    }
+    if (!key.id) [launcher toggle];
+    else {
+        pid_t pid = launcher.panel.visible ? launcher.target : NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+        [launcher.panel orderOut:nil];
+        placeWindow(pid, key.id - 1);
+    }
+    return noErr;
+}
+
+@implementation Launcher
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    self.history = [NSMutableArray array];
+    self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    self.status.button.image = icon(@"bolt.circle");
+    self.status.button.target = self;
+    self.status.button.action = @selector(statusClick);
+    [self.status.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+    [self buildPanel];
+    EventTypeSpec type = {kEventClassKeyboard, kEventHotKeyPressed};
+    InstallApplicationEventHandler(hotkey, 1, &type, (__bridge void *)self, NULL);
+    UInt32 keys[] = {kVK_Space, kVK_LeftArrow, kVK_DownArrow, kVK_RightArrow, kVK_Space};
+    NSArray *names = @[@"", @"⌃⌘←", @"⌃⌘↓", @"⌃⌘→", @"⌃⌘Space"];
+    NSMutableArray *busy = [NSMutableArray array];
+    for (UInt32 i = 1; i < 5; i++) {
+        EventHotKeyRef ref;
+        EventHotKeyID ident = {'Bcas', i};
+        if (RegisterEventHotKey(keys[i], controlKey | cmdKey, ident,
+                                GetApplicationEventTarget(), 0, &ref) != noErr) [busy addObject:names[i]];
+    }
+    self.settings = [Settings new];
+    self.settings.conflicts = [busy componentsJoinedByString:@"  "];
+    __weak Launcher *owner = self;
+    self.settings.changed = ^{ [owner updateTooltip]; };
+    self.settings.historyEnabled = ^BOOL{ return owner.poll != nil; };
+    self.settings.toggleHistory = ^{ [owner toggleHistory]; };
+    self.settings.refreshApps = ^{ owner.apps = applications(); };
+    [self updateTooltip];
+    self.apps = applications();
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"StartHidden"]) [self toggle];
+}
+
+- (void)updateTooltip {
+    if (!self.assertion) self.status.button.toolTip = [@"Bloodcast   " stringByAppendingString:self.settings.shortcut];
+}
+
+- (void)statusClick {
+    if (NSApp.currentEvent.type == NSEventTypeRightMouseUp) [self showSettings];
+    else [self toggle];
+}
+
+- (void)showSettings {
+    [self.panel orderOut:nil];
+    [self.settings show];
+}
+
+- (void)buildPanel {
+    self.panel = [[Panel alloc] initWithContentRect:NSMakeRect(0, 0, 660, 450)
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    self.panel.delegate = self;
+    self.panel.level = NSFloatingWindowLevel;
+    self.panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    self.panel.opaque = NO;
+    self.panel.backgroundColor = NSColor.clearColor;
+    self.panel.hasShadow = YES;
+    self.panel.hidesOnDeactivate = NO;
+    NSView *body = [NSView new];
+    body.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    body.wantsLayer = YES;
+    body.layer.backgroundColor = [NSColor colorWithSRGBRed:0.135 green:0.134 blue:0.148 alpha:1].CGColor;
+    body.layer.cornerRadius = 18;
+    body.layer.masksToBounds = YES;
+    body.layer.borderWidth = 1;
+    body.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.16].CGColor;
+    self.panel.contentView = body;
+    NSImageView *glass = [NSImageView imageViewWithImage:icon(@"magnifyingglass")];
+    glass.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:20 weight:NSFontWeightMedium];
+    glass.frame = NSMakeRect(21, 402, 24, 24);
+    glass.contentTintColor = NSColor.secondaryLabelColor;
+    [body addSubview:glass];
+    self.search = [[NSTextField alloc] initWithFrame:NSMakeRect(58, 397, 580, 32)];
+    self.search.bordered = NO;
+    self.search.drawsBackground = NO;
+    self.search.font = [NSFont systemFontOfSize:23 weight:NSFontWeightRegular];
+    self.search.focusRingType = NSFocusRingTypeNone;
+    self.search.delegate = self;
+    self.search.automaticTextCompletionEnabled = NO;
+    [body addSubview:self.search];
+    self.cup = [NSImageView imageViewWithImage:icon(@"cup.and.saucer.fill")];
+    self.cup.frame = NSMakeRect(298, 402, 24, 24);
+    self.cup.contentTintColor = NSColor.systemOrangeColor;
+    self.cup.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium];
+    [body addSubview:self.cup];
+    NSMutableArray *fields = [NSMutableArray array];
+    for (NSString *name in @[@"Hours", @"Minutes", @"Seconds"]) {
+        NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(334 + 104 * fields.count, 399, 97, 30)];
+        field.placeholderString = name;
+        field.bezelStyle = NSTextFieldRoundedBezel;
+        field.font = [NSFont systemFontOfSize:16];
+        field.alignment = NSTextAlignmentCenter;
+        field.delegate = self;
+        [field setAccessibilityLabel:name];
+        [fields addObject:field];
+        [body addSubview:field];
+    }
+    self.units = fields;
+    for (int y = 40; y <= 380; y += 340) {
+        NSBox *line = [NSBox new];
+        line.boxType = NSBoxSeparator;
+        line.frame = NSMakeRect(0, y, 660, 1);
+        [body addSubview:line];
+    }
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(10, 49, 640, 322)];
+    scroll.drawsBackground = NO;
+    scroll.hasVerticalScroller = YES;
+    scroll.scrollerStyle = NSScrollerStyleOverlay;
+    self.table = [[NSTableView alloc] initWithFrame:scroll.bounds];
+    self.table.headerView = nil;
+    self.table.style = NSTableViewStylePlain;
+    self.table.backgroundColor = NSColor.clearColor;
+    self.table.intercellSpacing = NSZeroSize;
+    self.table.rowHeight = 46;
+    NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"result"];
+    column.width = 640;
+    [self.table addTableColumn:column];
+    self.table.delegate = self;
+    self.table.dataSource = self;
+    self.table.target = self;
+    self.table.action = @selector(choose);
+    scroll.documentView = self.table;
+    [body addSubview:scroll];
+    self.empty = label(NSMakeRect(20, 200, 620, 22), 16, NSFontWeightMedium, NSColor.secondaryLabelColor);
+    self.empty.alignment = NSTextAlignmentCenter;
+    [body addSubview:self.empty];
+    self.footer = label(NSMakeRect(21, 11, 390, 18), 13, NSFontWeightMedium, NSColor.secondaryLabelColor);
+    self.hint = label(NSMakeRect(410, 11, 228, 18), 13, NSFontWeightMedium, NSColor.secondaryLabelColor);
+    self.hint.alignment = NSTextAlignmentRight;
+    [body addSubview:self.footer];
+    [body addSubview:self.hint];
+    for (NSView *view in body.subviews) {
+        if (NSMinY(view.frame) >= 379) view.autoresizingMask = NSViewMinYMargin;
+    }
+    scroll.autoresizingMask = NSViewHeightSizable;
+}
+
+- (void)toggle {
+    if (self.panel.visible) { [self.panel orderOut:nil]; return; }
+    [self resetInterval];
+    self.target = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    self.clips = NO;
+    self.search.stringValue = @"";
+    [self refresh];
+    NSScreen *screen = NSScreen.mainScreen;
+    for (NSScreen *candidate in NSScreen.screens)
+        if (NSPointInRect(NSEvent.mouseLocation, candidate.frame)) screen = candidate;
+    NSRect area = screen.visibleFrame;
+    [self.panel setFrameOrigin:NSMakePoint(round(NSMidX(area) - 330),
+        round(NSMinY(area) + (area.size.height - 450) * 0.6))];
+    [self.panel makeKeyAndOrderFront:nil];
+    [self.panel makeFirstResponder:self.search];
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+    [self.panel orderOut:nil];
+}
+
+- (void)copyText:(NSString *)text {
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    [board clearContents];
+    [board setString:text forType:NSPasteboardTypeString];
+}
+
+- (void)stopAwake {
+    [self.timer invalidate];
+    self.timer = nil;
+    if (self.assertion) IOPMAssertionRelease(self.assertion);
+    self.assertion = 0;
+    self.status.button.image = icon(@"bolt.circle");
+    [self updateTooltip];
+    if (self.panel.visible) [self refresh];
+}
+
+- (void)awake:(uint64_t)seconds {
+    [self stopAwake];
+    IOPMAssertionID token;
+    if (IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
+        kIOPMAssertionLevelOn, CFSTR("Bloodcast Caffeinate"), &token) != kIOReturnSuccess) {
+        alert(@"Couldn’t start Caffeinate", @"macOS rejected the power assertion.");
+        return;
+    }
+    self.assertion = token;
+    self.status.button.image = icon(@"cup.and.saucer.fill");
+    self.status.button.toolTip = @"Caffeinated indefinitely";
+    if (seconds) {
+        self.timer = [NSTimer scheduledTimerWithTimeInterval:seconds repeats:NO block:^(__unused NSTimer *timer) {
+            [self stopAwake];
+        }];
+        self.status.button.toolTip = [@"Caffeinated until " stringByAppendingString:
+            [NSDateFormatter localizedStringFromDate:self.timer.fireDate dateStyle:NSDateFormatterShortStyle
+                                           timeStyle:NSDateFormatterShortStyle]];
+    }
+}
+
+- (void)capture {
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    if (board.changeCount == self.change) return;
+    self.change = board.changeCount;
+    for (NSString *type in @[@"org.nspasteboard.ConcealedType", @"org.nspasteboard.TransientType",
+                             @"org.nspasteboard.AutoGeneratedType", @"com.agilebits.onepassword"])
+        if ([board.types containsObject:type]) return;
+    NSString *s = [board stringForType:NSPasteboardTypeString];
+    if (!s.length || s.length > 65536 || board.changeCount != self.change) return;
+    [self.history removeObject:s];
+    [self.history insertObject:s atIndex:0];
+    if (self.history.count > 100) [self.history removeLastObject];
+    if (self.clips && self.panel.visible) [self refresh];
+}
+
+- (void)toggleHistory {
+    if (self.poll) {
+        [self.poll invalidate];
+        self.poll = nil;
+        [self.history removeAllObjects];
+    } else {
+        self.change = NSPasteboard.generalPasteboard.changeCount;
+        self.poll = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer) {
+            [self capture];
+        }];
+    }
+}
+
+- (void)showHistory {
+    [self.panel makeFirstResponder:self.search];
+    self.clips = YES;
+    self.search.stringValue = @"";
+    [self refresh];
+}
+
+- (NSArray<Entry *> *)commands {
+    __weak Launcher *owner = self;
+    NSMutableArray *items = [NSMutableArray array];
+    Entry *clips = entry(@"Clipboard History", @"⌘ Y", @"clipboard", ^{ [owner showHistory]; });
+    clips.keepOpen = YES;
+    [items addObject:clips];
+    if (self.assertion)
+        [items addObject:entry(@"Decaffeinate", @"Stop keeping awake", @"moon", ^{ [owner stopAwake]; })];
+    [items addObject:entry(@"Caffeinate", @"Until stopped", @"cup.and.saucer", ^{ [owner awake:0]; })];
+    [items addObject:entry(@"Settings", @"⌘ ,", @"gearshape", ^{ [owner showSettings]; })];
+    NSArray *titles = @[@"First Third", @"Center Third", @"Last Third", @"Maximize"];
+    NSArray *keys = @[@"⌃ ⌘ ←", @"⌃ ⌘ ↓", @"⌃ ⌘ →", @"⌃ ⌘ Space"];
+    NSArray *symbols = @[@"rectangle.lefthalf.inset.filled", @"rectangle.center.inset.filled",
+                         @"rectangle.righthalf.inset.filled", @"arrow.up.left.and.arrow.down.right"];
+    for (NSUInteger i = 0; i < titles.count; i++)
+        [items addObject:entry(titles[i], keys[i], symbols[i], ^{ placeWindow(owner.target, i); })];
+    if (!self.search.stringValue.length) return items;
+    if (self.poll) {
+        [items addObject:entry(@"Clear Clipboard History", @"Forget all entries", @"trash", ^{
+            [owner.history removeAllObjects];
+        })];
+        [items addObject:entry(@"Disable Clipboard History", @"Stop and clear", @"clipboard", ^{
+            [owner toggleHistory];
+        })];
+    }
+    [items addObject:entry(@"Refresh Applications", @"Rescan folders", @"arrow.clockwise", ^{
+        owner.apps = applications();
+    })];
+    [items addObject:entry(@"Quit Bloodcast", @"⌘ Q", @"power", ^{ [NSApp terminate:nil]; })];
+    return items;
+}
+
+- (void)resetInterval {
+    for (NSTextField *field in self.units) if (field.stringValue.length) field.stringValue = @"";
+}
+
+- (void)addTimerResults:(NSMutableArray<Entry *> *)results {
+    __weak Launcher *owner = self;
+    NSString *hours = self.units[0].stringValue;
+    NSString *minutes = self.units[1].stringValue;
+    NSString *seconds = self.units[2].stringValue;
+    const char *h = hours.UTF8String, *m = minutes.UTF8String, *s = seconds.UTF8String;
+    uint64_t total = bc_interval(h, strlen(h), m, strlen(m), s, strlen(s));
+    BOOL empty = !hours.length && !minutes.length && !seconds.length;
+    NSString *title = @"Caffeinate for…";
+    if (total) {
+        NSMutableArray *parts = [NSMutableArray array];
+        if (total / 3600) [parts addObject:[NSString stringWithFormat:@"%lluh", total / 3600]];
+        if (total / 60 % 60) [parts addObject:[NSString stringWithFormat:@"%llum", total / 60 % 60]];
+        if (total % 60) [parts addObject:[NSString stringWithFormat:@"%llus", total % 60]];
+        title = [@"Caffeinate for " stringByAppendingString:[parts componentsJoinedByString:@" "]];
+    } else if (!empty) {
+        title = @"Enter a duration from 1 second to 365 days";
+        self.footer.stringValue = @"Whole numbers only   ·   Minutes and seconds 0–59";
+    }
+    Entry *timer = entry(title, total ? @"Keep awake" : @"Set duration", @"timer", ^{
+        if (total) [owner awake:total];
+        else [owner.panel makeFirstResponder:owner.units.firstObject];
+    });
+    timer.keepOpen = !total;
+    [results addObject:timer];
+    [results addObject:entry(@"Caffeinate", @"Until stopped", @"cup.and.saucer", ^{ [owner awake:0]; })];
+    if (self.assertion)
+        [results addObject:entry(@"Decaffeinate", @"Stop keeping awake", @"moon", ^{ [owner stopAwake]; })];
+}
+
+- (void)refresh {
+    __weak Launcher *owner = self;
+    NSString *query = fold([self.search.stringValue stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+    self.search.placeholderString = self.clips ? @"Search clipboard history" : @"Search apps, commands, or calculate";
+    self.footer.stringValue = self.clips ? @"Clipboard History    ·    esc to go back" :
+        self.status.button.toolTip ?: @"Bloodcast";
+    BOOL timed = !self.clips && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
+    self.cup.hidden = !timed;
+    self.search.frame = NSMakeRect(58, 397, timed ? 234 : 580, 32);
+    for (NSTextField *field in self.units) field.hidden = !timed;
+    if (!timed) [self resetInterval];
+    NSMutableArray<Entry *> *results = [NSMutableArray array];
+    if (self.clips) {
+        if (!self.poll) {
+            [results addObject:entry(@"Enable Clipboard History", @"Text only · until quit", @"clipboard", ^{
+                [owner toggleHistory];
+                [owner refresh];
+            })];
+        }
+        results.firstObject.keepOpen = YES;
+        for (NSString *text in self.history) {
+            if (query.length && ![fold(text) containsString:query]) continue;
+            [results addObject:entry([text stringByReplacingOccurrencesOfString:@"\n" withString:@" "],
+                @"Copy", @"doc.on.clipboard", ^{ [owner copyText:text]; })];
+        }
+        self.empty.stringValue = self.history.count ? @"No matching clips" : @"Newly copied text will appear here";
+    } else {
+        self.empty.stringValue = @"No matching apps or commands";
+        const char *q = query.UTF8String;
+        size_t length = strlen(q);
+        for (Entry *e in [[self commands] arrayByAddingObjectsFromArray:self.apps]) {
+            const char *key = e.key.UTF8String;
+            e.score = bc_rank(key, strlen(key), q, length);
+            if (e.score) [results addObject:e];
+        }
+        if (length) [results sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(Entry *a, Entry *b) {
+            return [@(b.score) compare:@(a.score)];
+        }];
+        double value;
+        if (bc_calculate(q, length, &value, 1)) {
+            NSString *answer = [NSString stringWithFormat:@"%.14g", value];
+            [results insertObject:entry(answer, @"Copy result", @"equal.circle", ^{
+                [owner copyText:answer];
+            }) atIndex:0];
+        }
+        for (NSString *prefix in @[@"caffeinate for ", @"caffeinate ", @"caf "]) {
+            if (![query hasPrefix:prefix]) continue;
+            NSString *duration = [query substringFromIndex:prefix.length];
+            const char *arg = duration.UTF8String;
+            uint64_t seconds = bc_duration(arg, strlen(arg));
+            if (seconds) {
+                NSString *title = [NSString stringWithFormat:@"Caffeinate for %llu seconds", seconds];
+                if (!(seconds % 60)) title = [NSString stringWithFormat:@"Caffeinate for %llu minutes", seconds / 60];
+                [results insertObject:entry(title, @"Keep awake", @"timer", ^{ [owner awake:seconds]; }) atIndex:0];
+            } else {
+                [results removeAllObjects];
+                self.empty.stringValue = @"Try caf 45m, caf 2h or caf 30s";
+            }
+            break;
+        }
+    }
+    if (timed) {
+        [results removeAllObjects];
+        [self addTimerResults:results];
+    }
+    // Keep the search field anchored when switching to the compact timer.
+    NSRect frame = self.panel.frame;
+    CGFloat height = timed ? 128 + results.count * self.table.rowHeight : 450;
+    if (height != NSHeight(frame)) {
+        frame.origin.y = NSMaxY(frame) - height;
+        frame.size.height = height;
+        [self.panel setFrame:frame display:NO];
+    }
+    self.rows = results;
+    self.empty.hidden = results.count > 0;
+    [self.table reloadData];
+    if (results.count) {
+        [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+        [self.table scrollRowToVisible:0];
+    }
+    self.hint.stringValue = timed ? @"⇥  Next field      ↩  Select" : results.count ? @"↑ ↓  Navigate      ↩  Select" : @"esc  Back";
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView { return self.rows.count; }
+
+- (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
+    return [ResultRow new];
+}
+
+- (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    Entry *e = self.rows[row];
+    NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, column.width, 46)];
+    NSImage *image = e.url ? [NSWorkspace.sharedWorkspace iconForFile:e.url.path] : icon(e.symbol);
+    NSImageView *view = [NSImageView imageViewWithImage:image ?: icon(@"rectangle")];
+    view.frame = NSMakeRect(12, 9, 28, 28);
+    view.imageScaling = NSImageScaleProportionallyUpOrDown;
+    if (!e.url) {
+        view.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:19 weight:NSFontWeightMedium];
+        view.contentTintColor = NSColor.systemMintColor;
+    }
+    [cell addSubview:view];
+    NSTextField *detail = label(NSMakeRect(414, 14, 210, 18), 13, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    detail.alignment = NSTextAlignmentRight;
+    detail.stringValue = e.detail;
+    [cell addSubview:detail];
+    NSTextField *title = label(NSMakeRect(51, 12, 556 - detail.intrinsicContentSize.width, 22),
+                                16, NSFontWeightMedium, NSColor.labelColor);
+    title.stringValue = e.title;
+    [cell addSubview:title];
+    return cell;
+}
+
+- (void)choose {
+    NSInteger row = self.table.selectedRow;
+    if (row < 0 || (NSUInteger)row >= self.rows.count) { NSBeep(); return; }
+    Entry *e = self.rows[row];
+    if (!e.keepOpen) [self.panel orderOut:nil];
+    if (e.url) {
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:e.url configuration:[NSWorkspaceOpenConfiguration configuration]
+            completionHandler:^(__unused NSRunningApplication *app, NSError *error) {
+                if (error) dispatch_async(dispatch_get_main_queue(), ^{ alert(@"Couldn’t open app", error.localizedDescription); });
+            }];
+    } else e.action();
+}
+
+- (void)controlTextDidChange:(NSNotification *)notification { [self refresh]; }
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)view doCommandBySelector:(SEL)selector {
+    if (!self.cup.hidden && (selector == @selector(insertTab:) || selector == @selector(insertBacktab:))) {
+        NSArray *fields = [@[self.search] arrayByAddingObjectsFromArray:self.units];
+        NSUInteger i = [fields indexOfObject:control];
+        [self.panel makeFirstResponder:fields[(i + (selector == @selector(insertTab:) ? 1 : 3)) % 4]];
+        return YES;
+    }
+    if (selector == @selector(insertNewline:)) [self choose];
+    else if (selector == @selector(cancelOperation:)) {
+        if (control != self.search) {
+            [self.panel makeFirstResponder:self.search];
+        } else if (self.clips) {
+            self.clips = NO;
+            self.search.stringValue = @"";
+            [self refresh];
+        } else [self.panel orderOut:nil];
+    } else if (selector == @selector(moveUp:) || selector == @selector(moveDown:)) {
+        NSInteger count = self.rows.count;
+        if (!count) return YES;
+        NSInteger index = (self.table.selectedRow + (selector == @selector(moveUp:) ? -1 : 1) + count) % count;
+        [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:index] byExtendingSelection:NO];
+        [self.table scrollRowToVisible:index];
+    } else return NO;
+    return YES;
+}
+@end
+
+void bc_run(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        __attribute__((objc_precise_lifetime)) Launcher *launcher = [Launcher new];
+        NSApp.delegate = launcher;
+        NSMenu *bar = [NSMenu new];
+        NSMenu *menu = [NSMenu new];
+        [bar addItemWithTitle:@"Bloodcast" action:nil keyEquivalent:@""].submenu = menu;
+        [menu addItemWithTitle:@"Settings…" action:@selector(showSettings) keyEquivalent:@","].target = launcher;
+        [menu addItemWithTitle:@"Quit Bloodcast" action:@selector(terminate:) keyEquivalent:@"q"];
+        [menu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+        [menu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+        [menu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+        [menu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+        [menu addItemWithTitle:@"Clipboard History" action:@selector(showHistory) keyEquivalent:@"y"].target = launcher;
+        NSApp.mainMenu = bar;
+        [NSApp run];
+    }
+}
