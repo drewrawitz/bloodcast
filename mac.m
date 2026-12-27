@@ -4,6 +4,7 @@
 #import "AppConfig.h"
 #import "Clipboard.h"
 #import <Carbon/Carbon.h>
+#import <sys/file.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 
 extern uint64_t bc_interval(const char *, size_t, const char *, size_t, const char *, size_t);
@@ -53,6 +54,13 @@ static NSColor *accent(void) {
 @implementation Panel
 - (BOOL)canBecomeKeyWindow { return YES; }
 
+// Plain Space normally goes straight to the search field editor.
+- (void)sendEvent:(NSEvent *)event {
+    if (event.type == NSEventTypeKeyDown && event.keyCode == kVK_Space &&
+        self.handleShortcut && self.handleShortcut(event)) return;
+    [super sendEvent:event];
+}
+
 // The field editor in a nonactivating panel may own the keyboard while
 // another app owns the menu bar. Resolve launcher actions in this window.
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
@@ -75,6 +83,7 @@ static NSColor *accent(void) {
 @property NSURL *url;
 @property(copy) NSString *appID;
 @property NSImage *thumbnail;
+@property Clip *clip;
 @property(copy) void (^action)(void);
 @property uint64_t score;
 @property BOOL keepOpen;
@@ -197,15 +206,17 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
 @property NSStatusItem *status;
 @property NSArray<Entry *> *apps, *rows;
 @property ClipboardHistory *history;
-@property NSTimer *poll, *timer;
+@property NSTimer *poll, *timer, *countdown;
 @property NSInteger change;
 @property BOOL clips;
+@property NSView *preview;
 @property IOPMAssertionID assertion;
 @property pid_t target;
 @property Settings *settings;
 @property NSArray<NSTextField *> *units;
 @property NSImageView *cup;
 - (void)toggle;
+- (void)showHistory;
 @end
 
 static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) {
@@ -219,7 +230,11 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         [launcher.settings pressedWhileRecording:key.id];
         return noErr;
     }
-    if (!key.id) [launcher toggle];
+    if (key.id == ShowLauncher) [launcher toggle];
+    else if (key.id == ShowClipboard) {
+        if (launcher.panel.visible && launcher.clips) [launcher.panel orderOut:nil];
+        else [launcher showHistory];
+    }
     else {
         pid_t pid = launcher.panel.visible ? launcher.target : NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
         [launcher.panel orderOut:nil];
@@ -268,21 +283,35 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)refreshApplications {
     self.apps = applications();
     [self.settings applicationsDidChange];
-    if (!self.panel.visible || self.clips || !self.cup.hidden) return;
+    if (self.panel.visible && !self.clips && self.cup.hidden) [self refreshKeepingSelection];
+}
+
+// Background indexing and clipboard changes shouldn't redirect Return.
+- (void)refreshKeepingSelection {
     Entry *selected = self.selectedEntry;
+    BOOL previewing = self.preview != nil;
     [self refresh];
     if (!selected) return;
     NSUInteger row = [self.rows indexOfObjectPassingTest:^BOOL(Entry *item, __unused NSUInteger i, __unused BOOL *stop) {
+        if (selected.clip) return item.clip == selected.clip;
         return selected.url ? [item.url isEqual:selected.url] : [item.title isEqual:selected.title];
     }];
     if (row != NSNotFound) {
-        [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
-        [self.table scrollRowToVisible:row];
+        [self selectRow:row];
+        if (previewing) [self togglePreview:selected.clip];
     }
 }
 
 - (void)updateTooltip {
-    if (!self.assertion) self.status.button.toolTip = [@"Bloodcast   " stringByAppendingString:self.settings.shortcut];
+    if (self.timer) {
+        self.status.button.toolTip = [@"Caffeinated until " stringByAppendingString:
+            [NSDateFormatter localizedStringFromDate:self.timer.fireDate dateStyle:NSDateFormatterShortStyle
+                                           timeStyle:NSDateFormatterShortStyle]];
+    } else if (self.assertion) {
+        self.status.button.toolTip = @"Caffeinated indefinitely";
+    } else {
+        self.status.button.toolTip = [@"Bloodcast   " stringByAppendingString:self.settings.shortcut];
+    }
 }
 
 - (void)statusClick {
@@ -437,6 +466,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification {
+    [self.countdown invalidate];
+    [self closePreview];
     [self.panel orderOut:nil];
     if (self.clips) {
         self.rows = @[];
@@ -456,7 +487,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (self.assertion) IOPMAssertionRelease(self.assertion);
     self.assertion = 0;
     [self updateTooltip];
-    if (self.panel.visible) [self refresh];
+    if (self.panel.visible && !self.clips) [self refresh];
 }
 
 - (void)stopAwake {
@@ -473,17 +504,38 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         return;
     }
     self.assertion = token;
-    self.status.button.toolTip = @"Caffeinated indefinitely";
     if (seconds) {
         self.timer = [NSTimer scheduledTimerWithTimeInterval:seconds repeats:NO block:^(__unused NSTimer *timer) {
             [self releaseAssertion];
             showToast(@"Caffeinate timer finished");
         }];
-        self.status.button.toolTip = [@"Caffeinated until " stringByAppendingString:
-            [NSDateFormatter localizedStringFromDate:self.timer.fireDate dateStyle:NSDateFormatterShortStyle
-                                           timeStyle:NSDateFormatterShortStyle]];
     }
+    [self updateTooltip];
     showToast(self.status.button.toolTip);
+}
+
+- (void)updateCountdown {
+    NSInteger left = MAX(0, (NSInteger)ceil(self.timer.fireDate.timeIntervalSinceNow));
+    NSString *remaining = left >= 3600
+        ? [NSString stringWithFormat:@"%ldh %02ldm %02lds", left / 3600, left / 60 % 60, left % 60]
+        : [NSString stringWithFormat:@"%ldm %02lds", left / 60, left % 60];
+    self.footer.stringValue = [NSString stringWithFormat:@"Caffeinated   ·   %@ left", remaining];
+}
+
+- (void)addCaffeinateCommands:(NSMutableArray<Entry *> *)items {
+    __weak Launcher *owner = self;
+    if (self.assertion)
+        [items addObject:entry(@"Decaffeinate", @"Stop keeping awake", @"moon", ^{ [owner stopAwake]; })];
+    if (self.timer) {
+        [items addObject:entry(@"Extend Caffeinate", @"+15 minutes", @"plus.circle", ^{
+            if (!owner.timer.valid) return;
+            owner.timer.fireDate = [owner.timer.fireDate dateByAddingTimeInterval:15 * 60];
+            [owner updateTooltip];
+            showToast(owner.status.button.toolTip);
+        })];
+    }
+    if (!self.assertion || self.timer)
+        [items addObject:entry(@"Caffeinate", @"Until stopped", @"cup.and.saucer", ^{ [owner awake:0]; })];
 }
 
 - (void)capture {
@@ -491,7 +543,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (board.changeCount == self.change) return;
     self.change = board.changeCount;
     if (![self.history captureFrom:board]) return;
-    if (self.clips && self.panel.visible) [self refresh];
+    if (self.clips && self.panel.visible) [self refreshKeepingSelection];
 }
 
 - (void)toggleHistory {
@@ -522,6 +574,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 }
 
 - (void)showHistory {
+    if (!self.panel.visible) [self toggle];
     [self.panel makeFirstResponder:self.search];
     self.clips = YES;
     self.search.stringValue = @"";
@@ -531,12 +584,10 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (NSArray<Entry *> *)commands {
     __weak Launcher *owner = self;
     NSMutableArray *items = [NSMutableArray array];
-    Entry *clips = entry(@"Clipboard History", @"⌘ Y", @"clipboard", ^{ [owner showHistory]; });
+    Entry *clips = entry(@"Clipboard History", [self.settings shortcutLabel:ShowClipboard], @"clipboard", ^{ [owner showHistory]; });
     clips.keepOpen = YES;
     [items addObject:clips];
-    if (self.assertion)
-        [items addObject:entry(@"Decaffeinate", @"Stop keeping awake", @"moon", ^{ [owner stopAwake]; })];
-    [items addObject:entry(@"Caffeinate", @"Until stopped", @"cup.and.saucer", ^{ [owner awake:0]; })];
+    [self addCaffeinateCommands:items];
     [items addObject:entry(@"Settings", @"⌘ ,", @"gearshape", ^{ [owner showSettings]; })];
     NSArray *symbols = @[@"rectangle.lefthalf.inset.filled", @"rectangle.center.inset.filled",
                          @"rectangle.righthalf.inset.filled", @"arrow.up.left.and.arrow.down.right"];
@@ -580,6 +631,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         title = [@"Caffeinate for " stringByAppendingString:[parts componentsJoinedByString:@" "]];
     } else if (!empty) {
         title = @"Enter a duration from 1 second to 365 days";
+        [self.countdown invalidate];
         self.footer.stringValue = @"Whole numbers only   ·   Minutes and seconds 0–59";
     }
     Entry *timer = entry(title, total ? @"Keep awake" : @"Set duration", @"timer", ^{
@@ -588,18 +640,24 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     });
     timer.keepOpen = !total;
     [results addObject:timer];
-    [results addObject:entry(@"Caffeinate", @"Until stopped", @"cup.and.saucer", ^{ [owner awake:0]; })];
-    if (self.assertion)
-        [results addObject:entry(@"Decaffeinate", @"Stop keeping awake", @"moon", ^{ [owner stopAwake]; })];
+    [self addCaffeinateCommands:results];
 }
 
 - (void)refresh {
+    [self closePreview];
     __weak Launcher *owner = self;
     NSString *query = fold([self.search.stringValue stringByTrimmingCharactersInSet:
         NSCharacterSet.whitespaceAndNewlineCharacterSet]);
     self.search.placeholderString = self.clips ? @"Search clipboard history" : @"Search apps, commands, or calculate";
     self.footer.stringValue = self.clips ? @"Clipboard History    ·    esc to go back" :
         self.status.button.toolTip ?: @"Bloodcast";
+    [self.countdown invalidate];
+    if (self.timer && !self.clips) {
+        [self updateCountdown];
+        self.countdown = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
+            [owner updateCountdown];
+        }];
+    }
     BOOL timed = !self.clips && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
     self.cup.hidden = !timed;
     self.search.frame = NSMakeRect(58, 397, timed ? 234 : 580, 32);
@@ -616,10 +674,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         results.firstObject.keepOpen = YES;
         for (Clip *clip in self.history.items) {
             if (query.length && ![clip matches:query]) continue;
-            Entry *result = entry(clip.title, @"Copy", @"doc.on.clipboard", ^{
-                BOOL copied = [clip writeTo:NSPasteboard.generalPasteboard];
-                showToast(copied ? (clip.thumbnail ? @"Image copied" : @"Text copied") : @"Couldn’t copy clip");
-            });
+            Entry *result = entry(clip.title, @"Paste", @"doc.on.clipboard", nil);
+            result.clip = clip;
             result.thumbnail = clip.thumbnail;
             [results addObject:result];
         }
@@ -684,11 +740,13 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.rows = results;
     self.empty.hidden = results.count > 0;
     [self.table reloadData];
-    if (results.count) {
-        [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
-        [self.table scrollRowToVisible:0];
-    }
+    if (results.count) [self selectRow:0];
     [self updateHint];
+}
+
+- (void)selectRow:(NSInteger)row {
+    [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
+    [self.table scrollRowToVisible:row];
 }
 
 - (Entry *)selectedEntry {
@@ -699,7 +757,13 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)tableViewSelectionDidChange:(NSNotification *)notification { [self updateHint]; }
 
 - (void)updateHint {
-    if (!self.cup.hidden) self.hint.stringValue = @"⇥  Next field      ↩  Select";
+    BOOL clip = self.selectedEntry.clip != nil;
+    self.hint.frame = clip ? NSMakeRect(205, 11, 433, 18) : NSMakeRect(410, 11, 228, 18);
+    if (clip) {
+        self.footer.stringValue = self.preview ? @"Clipboard Preview" : @"Clipboard History";
+        self.hint.stringValue = self.preview ? @"Space  Close      ⌘ ⌫  Delete      ⌘ C  Copy      ↩  Paste" :
+                                               @"Space  Preview      ⌘ ⌫  Delete      ⌘ C  Copy      ↩  Paste";
+    } else if (!self.cup.hidden) self.hint.stringValue = @"⇥  Next field      ↩  Select";
     else if (self.selectedEntry.url) self.hint.stringValue = @"⌘ K  Actions      ↩  Open";
     else self.hint.stringValue = self.rows.count ? @"↑ ↓  Navigate      ↩  Select" : @"esc  Back";
 }
@@ -752,7 +816,21 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (BOOL)handleShortcut:(NSEvent *)event {
     NSEventModifierFlags mask = NSEventModifierFlagCommand | NSEventModifierFlagControl |
                                NSEventModifierFlagOption | NSEventModifierFlagShift;
-    if ((event.modifierFlags & mask) != NSEventModifierFlagCommand) return NO;
+    NSEventModifierFlags modifiers = event.modifierFlags & mask;
+    Clip *clip = self.selectedEntry.clip;
+    if (clip && !modifiers && event.keyCode == kVK_Space) {
+        if (!event.isARepeat) [self togglePreview:clip];
+        return YES;
+    }
+    if (modifiers != NSEventModifierFlagCommand) return NO;
+    if (clip && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"c"]) {
+        [self useClip:clip paste:NO];
+        return YES;
+    }
+    if (clip && (event.keyCode == kVK_Delete || event.keyCode == kVK_ForwardDelete)) {
+        if (!event.isARepeat) [self deleteClip:clip];
+        return YES;
+    }
     Entry *app = self.selectedEntry;
     if (!app.url) return NO;
     if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) {
@@ -789,9 +867,67 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         }];
 }
 
+- (void)closePreview {
+    if (!self.preview) return;
+    [self.preview removeFromSuperview];
+    self.preview = nil;
+    self.table.enclosingScrollView.hidden = NO;
+    [self updateHint];
+}
+
+- (void)togglePreview:(Clip *)clip {
+    if (self.preview) { [self closePreview]; return; }
+    NSScrollView *scroll = self.table.enclosingScrollView;
+    self.preview = [clip previewInFrame:scroll.frame];
+    scroll.hidden = YES;
+    [self.panel.contentView addSubview:self.preview];
+    [self updateHint];
+}
+
+- (void)deleteClip:(Clip *)clip {
+    NSInteger row = self.table.selectedRow;
+    if (![self.history removeClip:clip]) return;
+    [self refresh];
+    if (self.rows.count) [self selectRow:MIN(row, (NSInteger)self.rows.count - 1)];
+}
+
+- (void)useClip:(Clip *)clip paste:(BOOL)paste {
+    pid_t target = self.target;
+    [self.panel orderOut:nil];
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    if (![clip writeTo:board]) { showToast(@"Couldn’t copy clip"); return; }
+    if (!paste) {
+        showToast(clip.thumbnail ? @"Image copied" : @"Text copied");
+        return;
+    }
+    // The nonactivating panel leaves the destination app frontmost. Wait for
+    // its field editor to regain keyboard focus, and never paste into a new app.
+    NSInteger change = board.changeCount;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (board.changeCount != change) { showToast(@"Clipboard changed · Paste cancelled"); return; }
+        if (!AXIsProcessTrusted()) { showToast(@"Copied · Enable Accessibility to paste"); return; }
+        if (target <= 0 || target == NSRunningApplication.currentApplication.processIdentifier ||
+            self.panel.visible || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != target) {
+            showToast(@"Copied · Press ⌘ V to paste");
+            return;
+        }
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
+        if (down && up) {
+            CGEventSetFlags(down, kCGEventFlagMaskCommand);
+            CGEventSetFlags(up, kCGEventFlagMaskCommand);
+            CGEventPostToPid(target, down);
+            CGEventPostToPid(target, up);
+        } else showToast(@"Copied · Press ⌘ V to paste");
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+    });
+}
+
 - (void)choose {
     Entry *e = self.selectedEntry;
     if (!e) { NSBeep(); return; }
+    if (e.clip) { [self useClip:e.clip paste:YES]; return; }
     if (e.url) { [self openApplication:e]; return; }
     if (!e.keepOpen) [self.panel orderOut:nil];
     e.action();
@@ -808,7 +944,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     }
     if (selector == @selector(insertNewline:)) [self choose];
     else if (selector == @selector(cancelOperation:)) {
-        if (control != self.search) {
+        if (self.preview) [self closePreview];
+        else if (control != self.search) {
             [self.panel makeFirstResponder:self.search];
         } else if (self.clips) {
             self.clips = NO;
@@ -818,16 +955,38 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     } else if (selector == @selector(moveUp:) || selector == @selector(moveDown:)) {
         NSInteger count = self.rows.count;
         if (!count) return YES;
+        BOOL previewing = self.preview != nil;
+        [self closePreview];
         NSInteger index = (self.table.selectedRow + (selector == @selector(moveUp:) ? -1 : 1) + count) % count;
-        [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:index] byExtendingSelection:NO];
-        [self.table scrollRowToVisible:index];
+        [self selectRow:index];
+        if (previewing) [self togglePreview:self.selectedEntry.clip];
     } else return NO;
     return YES;
 }
 @end
 
+// Lock before registering hotkeys or starting clipboard capture. The kernel
+// releases the lock on exit, even after a crash or a development rebuild.
+static BOOL claimSession(void) {
+    NSString *identifier = NSBundle.mainBundle.bundleIdentifier;
+    if (!identifier) return YES; // Unbundled tests.
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[identifier stringByAppendingString:@".lock"]];
+    int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) { perror("Bloodcast session lock"); return NO; }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) { close(fd); return NO; }
+    // An older installation may predate the lock.
+    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier]) {
+        if (app.processIdentifier != getpid() && app.finishedLaunching && !app.terminated) {
+            close(fd);
+            return NO;
+        }
+    }
+    return YES;
+}
+
 void bc_run(void) {
     @autoreleasepool {
+        if (!claimSession()) return;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         __attribute__((objc_precise_lifetime)) Launcher *launcher = [Launcher new];

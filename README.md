@@ -50,6 +50,7 @@ This builds, signs locally, and opens `build/Bloodcast.app`. Press <kbd>⌘ Spac
 | <kbd>⌘ Return</kbd> | Reveal the selected app in Finder. |
 | `(85 + 15) * 20%` | See `20` and press Return to copy it. |
 | `caf 45m` | Keep the display awake for 45 minutes. |
+| <kbd>⇧ ⌘ V</kbd> | Open clipboard history from any app. |
 | <kbd>⌘ Y</kbd> | Search copied text and images while the launcher is open. |
 | <kbd>⌘ ,</kbd> | Open Settings from the launcher. |
 
@@ -67,11 +68,22 @@ Type `caf` and press <kbd>Tab</kbd> to move through hours, minutes, and seconds.
   <img src="docs/screenshots/caffeinate.png" width="660" alt="Caffeinate with a custom timer of one hour and thirty minutes">
 </p>
 
-In a hurry? Try `caf 30s`, `caf 45` or `caf 2h`. Bare numbers after `caf` mean minutes. Hover over the menu bar icon to see when the timer ends. Run **Decaffeinate** to stop early. Quitting Bloodcast also ends the session.
+In a hurry? Try `caf 30s`, `caf 45` or `caf 2h`. Bare numbers after `caf` mean minutes. The launcher shows a live countdown. Choose **Extend Caffeinate** to add 15 minutes to the existing timer, or **Decaffeinate** to stop early. Hover over the menu bar icon to see when the timer ends. Quitting Bloodcast also ends the session.
 
 ### Find a clip
 
-Clipboard history is **off by default**. Enable it in **Settings → General** to collect newly copied text and images. Search for `image` to see thumbnails. Return copies the selected clip at its original resolution. Escape takes you back to app search.
+Clipboard history is **off by default**. Enable it in **Settings → General** to collect newly copied text and images. Press <kbd>⇧ ⌘ V</kbd> to open it. Search for `image` to see thumbnails.
+
+| Key | Action |
+| --- | --- |
+| Return | Copy the clip and paste it into the app you came from |
+| ⌘ C | Copy only, preserving the original text or image |
+| Space | Toggle a scrollable text or image preview |
+| ↑ / ↓ | Browse clips, including while previewing |
+| ⌘ Delete | Remove the selected entry from history, leaving the system clipboard alone |
+| Esc | Close the preview, go back to app search, or dismiss the launcher |
+
+Use Shift-Space for a literal space in a search. Direct paste needs Accessibility permission. If permission is missing or the destination app changes, Bloodcast leaves the clip ready for manual paste.
 
 Bloodcast remembers your preference. Clips stay in memory and disappear when you quit or disable history. Run **Clear Clipboard History** to empty the list while keeping capture on.
 
@@ -99,6 +111,7 @@ Bloodcast remembers your preference. Clips stay in memory and disappear when you
 | Default | Action |
 | --- | --- |
 | <kbd>⌘ Space</kbd> | Show or hide Bloodcast |
+| <kbd>⇧ ⌘ V</kbd> | Show or hide clipboard history |
 | <kbd>⌃ ⌘ ←</kbd> | First third |
 | <kbd>⌃ ⌘ ↓</kbd> | Center third |
 | <kbd>⌃ ⌘ →</kbd> | Last third |
@@ -120,6 +133,7 @@ You can symlink the file into your dotfiles repository. Bloodcast preserves the 
 ```json
 {
   "launcherShortcut": "cmd+space",
+  "clipboardShortcut": "shift+cmd+v",
   "firstThirdShortcut": "ctrl+cmd+left",
   "centerThirdShortcut": "ctrl+cmd+down",
   "lastThirdShortcut": "ctrl+cmd+right",
@@ -149,7 +163,7 @@ make test-clipboard  # Image and text round trips on a private macOS pasteboard
 make app             # Build the app without launching it
 ```
 
-Quit the running copy before rebuilding.
+Only one Bloodcast session runs at a time. Opening a second copy leaves the first session alone. To explicitly switch between builds, use `make switch` to rebuild and start the workspace copy or `make switch-installed` to start `~/Applications/Bloodcast.app`. Both commands end the previous session, clearing clipboard history and stopping Caffeinate.
 
 ### Local signing
 

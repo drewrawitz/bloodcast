@@ -4,17 +4,18 @@
 @implementation Shortcut
 
 + (NSString *)titleFor:(ShortcutAction)action {
-    return @[@"Show Launcher", @"First Third", @"Center Third", @"Last Third", @"Maximize"][action];
+    return @[@"Show Launcher", @"First Third", @"Center Third", @"Last Third", @"Maximize",
+             @"Clipboard History"][action];
 }
 
 + (NSString *)configKeyFor:(ShortcutAction)action {
     return @[@"launcherShortcut", @"firstThirdShortcut", @"centerThirdShortcut",
-             @"lastThirdShortcut", @"maximizeShortcut"][action];
+             @"lastThirdShortcut", @"maximizeShortcut", @"clipboardShortcut"][action];
 }
 
 + (instancetype)defaultFor:(ShortcutAction)action {
     return [self parse:@[@"cmd+space", @"ctrl+cmd+left", @"ctrl+cmd+down",
-                         @"ctrl+cmd+right", @"ctrl+cmd+space"][action]];
+                         @"ctrl+cmd+right", @"ctrl+cmd+space", @"shift+cmd+v"][action]];
 }
 
 // Carbon key codes follow physical positions, independent of the active input source.

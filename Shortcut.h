@@ -1,7 +1,7 @@
 #import <Foundation/Foundation.h>
 
 typedef NS_ENUM(NSUInteger, ShortcutAction) {
-    ShowLauncher, FirstThird, CenterThird, LastThird, MaximizeWindow, ShortcutCount
+    ShowLauncher, FirstThird, CenterThird, LastThird, MaximizeWindow, ShowClipboard, ShortcutCount
 };
 
 // A portable name for the physical key and modifiers used by RegisterEventHotKey.

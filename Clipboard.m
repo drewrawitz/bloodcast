@@ -12,6 +12,21 @@ static const NSUInteger pixelLimit = 64000000;
 @property NSUInteger cost;
 @end
 
+static NSImage *scaledImage(CGImageSourceRef source, NSUInteger maxPixels, NSUInteger *bytes) {
+    NSDictionary *options = @{
+        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(maxPixels),
+        (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES,
+    };
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    if (!image) return nil;
+    if (bytes) *bytes = CGImageGetBytesPerRow(image) * CGImageGetHeight(image);
+    NSImage *result = [[NSImage alloc] initWithCGImage:image size:NSZeroSize];
+    CGImageRelease(image);
+    return result;
+}
+
 @implementation Clip
 + (instancetype)imageFrom:(NSData *)data type:(NSPasteboardType)type {
     if (!data.length || data.length > payloadLimit) return nil;
@@ -20,22 +35,13 @@ static const NSUInteger pixelLimit = 64000000;
     NSDictionary *info = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
     NSUInteger width = [info[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntegerValue];
     NSUInteger height = [info[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
-    CGImageRef preview = NULL;
-    if (width && height && width <= pixelLimit / height) {
-        NSDictionary *options = @{
-            (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-            (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
-            (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @96,
-            (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES,
-        };
-        preview = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
-    }
+    NSUInteger bytes = 0;
+    NSImage *preview = width && height && width <= pixelLimit / height ? scaledImage(source, 96, &bytes) : nil;
     CFRelease(source);
     if (!preview) return nil;
     Clip *clip = [Clip new];
-    clip.thumbnail = [[NSImage alloc] initWithCGImage:preview size:NSZeroSize];
-    clip.cost = data.length + CGImageGetBytesPerRow(preview) * CGImageGetHeight(preview);
-    CGImageRelease(preview);
+    clip.thumbnail = preview;
+    clip.cost = data.length + bytes;
     clip.title = [NSString stringWithFormat:@"Image  ·  %lu × %lu", (unsigned long)width, (unsigned long)height];
     clip.type = type;
     clip.payload = data;
@@ -76,6 +82,32 @@ static const NSUInteger pixelLimit = 64000000;
     if (self.thumbnail) return [board setData:self.payload forType:self.type];
     return [board setString:self.payload forType:self.type];
 }
+
+- (NSView *)previewInFrame:(NSRect)frame {
+    if (self.thumbnail) {
+        // Decode at panel resolution only while the preview is open.
+        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)self.payload, NULL);
+        NSImage *image = source ? scaledImage(source, 2 * MAX(NSWidth(frame), NSHeight(frame)), NULL) : nil;
+        if (source) CFRelease(source);
+        NSImageView *view = [NSImageView imageViewWithImage:image ?: self.thumbnail];
+        view.frame = frame;
+        view.imageScaling = NSImageScaleProportionallyUpOrDown;
+        return view;
+    }
+    NSScrollView *scroll = [NSTextView scrollableTextView];
+    scroll.frame = frame;
+    scroll.drawsBackground = NO;
+    scroll.scrollerStyle = NSScrollerStyleOverlay;
+    NSTextView *text = scroll.documentView;
+    text.drawsBackground = NO;
+    text.editable = NO;
+    text.selectable = NO;
+    text.textContainerInset = NSMakeSize(10, 8);
+    text.font = [NSFont systemFontOfSize:16];
+    text.textColor = NSColor.labelColor;
+    text.string = self.payload;
+    return scroll;
+}
 @end
 
 @implementation ClipboardHistory {
@@ -97,16 +129,21 @@ static const NSUInteger pixelLimit = 64000000;
     NSUInteger index = [_entries indexOfObjectPassingTest:^BOOL(Clip *prior, __unused NSUInteger i, __unused BOOL *stop) {
         return [prior.type isEqual:clip.type] && [prior.payload isEqual:clip.payload];
     }];
-    if (index != NSNotFound) {
-        _bytes -= _entries[index].cost;
-        [_entries removeObjectAtIndex:index];
-    }
+    if (index != NSNotFound) [self removeClip:_entries[index]];
     [_entries insertObject:clip atIndex:0];
     _bytes += clip.cost;
     while (_entries.count > 100 || _bytes > payloadLimit) {
         _bytes -= _entries.lastObject.cost;
         [_entries removeLastObject];
     }
+    return YES;
+}
+
+- (BOOL)removeClip:(Clip *)clip {
+    NSUInteger index = [_entries indexOfObjectIdenticalTo:clip];
+    if (index == NSNotFound) return NO;
+    _bytes -= clip.cost;
+    [_entries removeObjectAtIndex:index];
     return YES;
 }
 

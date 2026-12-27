@@ -25,6 +25,13 @@ int main(void) {
         [legacy setBool:YES forKey:@"StartHidden"];
         NSCAssert([store importPreferences:legacy error:&error], @"%@", error);
         NSCAssert([[store shortcutFor:ShowLauncher].name isEqual:@"ctrl+opt+a"] && !store.showLauncherOnStartup, @"legacy import");
+        Shortcut *clipboard = [store shortcutFor:ShowClipboard];
+        NSCAssert(clipboard.code == kVK_ANSI_V && clipboard.modifiers == (shiftKey | cmdKey), @"default clipboard binding");
+        NSDictionary *initial = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:config] options:0 error:&error];
+        NSCAssert([initial[@"clipboardShortcut"] isEqual:@"shift+cmd+v"], @"missing clipboard shortcut in config");
+        NSCAssert(![store saveShortcut:clipboard forAction:ShowLauncher error:&error], @"clipboard shortcut collision accepted");
+        NSCAssert([store saveShortcut:[Shortcut parse:@"opt+v"] forAction:ShowClipboard error:&error], @"%@", error);
+        NSCAssert(!store.clipboardHistoryEnabled, @"assigning a shortcut must not start capture");
         NSCAssert(![legacy objectForKey:@"StartHidden"] && ![legacy objectForKey:@"LauncherShortcut"], @"legacy cleanup");
         NSCAssert(!store.launchAtLogin, @"login must be opt-in");
         NSCAssert([store saveLaunchAtLogin:YES error:&error], @"%@", error);
@@ -48,6 +55,7 @@ int main(void) {
         NSCAssert(reopened.showLauncherOnStartup && [[reopened shortcutFor:ShowLauncher].name isEqual:@"shift+cmd+7"],
                   @"synced values must win and survive unrelated edits");
         NSCAssert([[reopened shortcutFor:CenterThird].name isEqual:@"opt+up"], @"window shortcut lost");
+        NSCAssert([[reopened shortcutFor:ShowClipboard].name isEqual:@"opt+v"], @"clipboard shortcut lost");
         NSCAssert([[reopened shortcutFor:FirstThird].name isEqual:@"ctrl+cmd+left"], @"duplicate overwrote existing value");
         NSCAssert([[reopened aliasesFor:mail] isEqual:aliases], @"aliases did not persist");
 

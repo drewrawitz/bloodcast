@@ -268,23 +268,24 @@ static void divider(NSView *parent, CGFloat y) {
 }
 
 - (void)buildShortcuts:(NSView *)page {
-    NSView *global = group(page, @"Launcher", 367, 56);
-    NSView *windows = group(page, @"Window Management", 95, 224);
+    NSView *global = group(page, @"Launcher", 319, 104);
+    NSView *windows = group(page, @"Window Management", 63, 208);
     NSMutableArray *buttons = [NSMutableArray array];
     for (ShortcutAction action = 0; action < ShortcutCount; action++) {
-        NSView *parent = action == ShowLauncher ? global : windows;
-        CGFloat y = action == ShowLauncher ? 0 : (ShortcutCount - action - 1) * 56;
+        BOOL windowAction = action >= FirstThird && action <= MaximizeWindow;
+        NSView *parent = windowAction ? windows : global;
+        CGFloat y = windowAction ? (MaximizeWindow - action) * 52 : (action == ShowLauncher ? 52 : 0);
         if (y) divider(parent, y);
         NSString *title = [Shortcut titleFor:action];
-        text(parent, title, 15, y + 18, 14, NO);
+        text(parent, title, 15, y + 16, 14, NO);
         NSButton *record = [NSButton buttonWithTitle:@"Record" target:self action:@selector(startRecording:)];
-        record.frame = NSMakeRect(243, y + 12, 162, 32);
+        record.frame = NSMakeRect(243, y + 10, 162, 32);
         record.tag = action;
         [record setAccessibilityLabel:title];
         [parent addSubview:record];
         [buttons addObject:record];
         NSButton *reset = [NSButton buttonWithTitle:@"Reset" target:self action:@selector(resetShortcut:)];
-        reset.frame = NSMakeRect(415, y + 12, 78, 32);
+        reset.frame = NSMakeRect(415, y + 10, 78, 32);
         reset.tag = action;
         reset.toolTip = [@"Restore " stringByAppendingString:[Shortcut defaultFor:action].label];
         [reset setAccessibilityLabel:[@"Reset " stringByAppendingString:title]];
@@ -292,7 +293,7 @@ static void divider(NSView *parent, CGFloat y) {
     }
     self.records = buttons;
     self.message = [NSTextField wrappingLabelWithString:@""];
-    self.message.frame = NSMakeRect(28, 35, 508, 44);
+    self.message.frame = NSMakeRect(28, 7, 508, 40);
     self.message.font = [NSFont systemFontOfSize:13];
     [page addSubview:self.message];
 }

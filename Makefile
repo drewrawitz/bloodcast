@@ -1,6 +1,6 @@
 APP := build/Bloodcast.app
 
-.PHONY: app run test test-clipboard
+.PHONY: app run switch switch-installed test test-clipboard
 app: build/Bloodcast.icns
 	blood build
 	mkdir -p $(APP)/Contents/MacOS
@@ -22,6 +22,22 @@ app: build/Bloodcast.icns
 
 run: app
 	open $(APP)
+
+# Only explicit switches end a session. Ordinary duplicate launches do nothing.
+switch: app
+switch switch-installed:
+	@set -eu; workspace="$(CURDIR)/$(APP)"; installed="$$HOME/Applications/Bloodcast.app"; \
+	target="$$workspace"; if test "$@" = switch-installed; then target="$$installed"; fi; \
+	codesign --verify --strict "$$target"; \
+	for pid in $$(pgrep -x -u "$$(id -u)" Bloodcast || true); do \
+		case "$$(ps -p "$$pid" -o comm=)" in \
+			"$$workspace/Contents/MacOS/Bloodcast"|"$$installed/Contents/MacOS/Bloodcast") \
+				kill -TERM "$$pid"; \
+				for i in {1..50}; do kill -0 "$$pid" 2>/dev/null || break; sleep 0.1; done; \
+				if kill -0 "$$pid" 2>/dev/null; then echo "Quit Bloodcast first"; exit 1; fi ;; \
+		esac; \
+	done; \
+	open "$$target"
 
 test:
 	blood test
