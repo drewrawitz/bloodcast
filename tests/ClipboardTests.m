@@ -5,7 +5,12 @@ int main(void) {
         [NSApplication sharedApplication];
         NSRect frame = NSMakeRect(10, 49, 640, 322);
         NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
-        ClipboardHistory *history = [ClipboardHistory new];
+        NSURL *root = [[NSURL fileURLWithPath:@"build" isDirectory:YES]
+            URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        NSURL *file = [root URLByAppendingPathComponent:@"history.sqlite"];
+        NSError *error = nil;
+        ClipboardHistory *history = [[ClipboardHistory alloc] initWithFile:file error:&error];
+        NSCAssert(history, @"%@", error);
         @try {
             NSData *png = [NSData dataWithContentsOfFile:@"resources/Bloodcast.png"];
             NSImage *image = [[NSImage alloc] initWithData:png];
@@ -35,6 +40,11 @@ int main(void) {
             NSString *original = @"Résumé\nNotes";
             [board setString:original forType:NSPasteboardTypeString];
             NSCAssert([history captureFrom:board], @"text capture");
+            history = nil;
+            history = [[ClipboardHistory alloc] initWithFile:file error:&error];
+            NSCAssert(history.items.count == count + 1, @"restored count and concealed exclusion");
+            NSCAssert(history.items[1].thumbnail && [history.items[1] writeTo:board] &&
+                      [[board dataForType:NSPasteboardTypePNG] isEqual:png], @"restored original image");
             Clip *text = history.items.firstObject;
             NSCAssert(!text.thumbnail && [text matches:@"resume"], @"text filtering");
             NSCAssert([text.title isEqual:@"Résumé Notes"], @"one-line title");
@@ -44,6 +54,13 @@ int main(void) {
             NSCAssert([history removeClip:oldImage] && ![history removeClip:oldImage] &&
                       history.items.firstObject == text && history.items.count == count, @"delete only the selected clip");
             NSCAssert([[board stringForType:NSPasteboardTypeString] isEqual:original], @"delete leaves pasteboard alone");
+            NSCAssert([history replaceClip:text withText:@"Edited\nText"], @"edit text");
+            NSCAssert(![history replaceClip:text withText:@"Stale"], @"ignore stale editor");
+            NSCAssert([[board stringForType:NSPasteboardTypeString] isEqual:original], @"edit leaves pasteboard alone");
+            history = nil;
+            history = [[ClipboardHistory alloc] initWithFile:file error:&error];
+            NSCAssert(history.items.count == count && [history.items.firstObject.text isEqual:@"Edited\nText"],
+                      @"delete and edit persist");
             NSString *longText = [original stringByPaddingToLength:65536 withString:@"\nLine of text" startingAtIndex:0];
             [board clearContents];
             [board setString:longText forType:NSPasteboardTypeString];
@@ -58,10 +75,17 @@ int main(void) {
                 [board setString:@(i).stringValue forType:NSPasteboardTypeString];
                 NSCAssert([history captureFrom:board], @"insert");
             }
+            history = nil;
+            history = [[ClipboardHistory alloc] initWithFile:file error:&error];
             NSCAssert(history.items.count == 100 && [history.items.lastObject.title isEqual:@"1"], @"history limit");
-            [history clear];
+            NSCAssert([history clear], @"clear on disk");
+            history = nil;
+            history = [[ClipboardHistory alloc] initWithFile:file error:&error];
+            NSCAssert(history, @"%@", error);
             NSCAssert(!history.items.count, @"clear");
         } @finally {
+            history = nil;
+            NSCAssert([NSFileManager.defaultManager removeItemAtURL:root error:&error], @"%@", error);
             [board releaseGlobally];
         }
     }

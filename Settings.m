@@ -1,3 +1,5 @@
+#import "SnippetsView.h"
+#import "Snippets.h"
 #import "Settings.h"
 #import "LoginItem.h"
 #import "ApplicationsView.h"
@@ -15,6 +17,8 @@
 @property NSSwitch *history;
 @property id monitor;
 @property AppConfig *config;
+@property Snippets *expander;
+@property SnippetsView *snippets;
 @property NSSwitch *startup, *login;
 @property NSButton *approval;
 @property NSNumber *lastLoginPreference;
@@ -28,6 +32,7 @@
 - (instancetype)initWithConfig:(AppConfig *)config {
     if ((self = [super init])) {
         _config = config;
+        _expander = [Snippets new];
         [self reload];
     }
     return self;
@@ -72,6 +77,8 @@
 }
 
 - (void)reload {
+    self.expander.entries = self.config.snippetsEnabled ? self.config.snippets : nil;
+    [self.snippets reload];
     // Apply synced preferences only when they change, never on every keystroke.
     BOOL login = self.config.launchAtLogin;
     if (![self.lastLoginPreference isEqual:@(login)] && NSBundle.mainBundle.bundleIdentifier) {
@@ -258,7 +265,7 @@ static void divider(NSView *parent, CGFloat y) {
     [general addSubview:rescan];
     NSView *clipboard = group(page, @"Clipboard", 152, 76);
     self.history = option(clipboard, @"Enable clipboard history", 40, self, @selector(toggleRecordingHistory));
-    text(clipboard, @"Clips clear on quit. Bloodcast remembers this setting.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
+    text(clipboard, @"Clips stay on this Mac across launches. Turn off to clear.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
     NSView *config = group(page, @"Configuration", 28, 76);
     text(config, @"config.json", 15, 42, 14, YES);
     text(config, @"Settings, shortcuts and application aliases", 15, 16, 13, NO).textColor = NSColor.secondaryLabelColor;
@@ -328,8 +335,8 @@ static void divider(NSView *parent, CGFloat y) {
     logo.frame = NSMakeRect(14, 459, 48, 48);
     [sidebar addSubview:logo];
     text(sidebar, @"Bloodcast", 68, 471, 18, YES);
-    NSArray *names = @[@"General", @"Applications", @"Shortcuts"];
-    NSArray *symbols = @[@"gearshape", @"square.grid.2x2", @"keyboard"];
+    NSArray *names = @[@"General", @"Applications", @"Shortcuts", @"Snippets"];
+    NSArray *symbols = @[@"gearshape", @"square.grid.2x2", @"keyboard", @"text.quote"];
     NSMutableArray *buttons = [NSMutableArray array], *pages = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) {
         CGFloat y = 398 - i * 44;
@@ -360,8 +367,15 @@ static void divider(NSView *parent, CGFloat y) {
     self.applications = [[ApplicationsView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) config:self.config];
     [pages[1] addSubview:self.applications];
     [self buildShortcuts:pages[2]];
+    self.snippets = [[SnippetsView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) config:self.config expander:self.expander];
+    [pages[3] addSubview:self.snippets];
     [self selectPage:buttons[0]];
     [self.window center];
+}
+
+- (void)editSnippet:(NSString *)trigger {
+    [self selectPage:self.navigation[3]];
+    [self.snippets editSnippet:trigger];
 }
 
 - (void)show {

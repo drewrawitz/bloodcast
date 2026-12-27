@@ -59,6 +59,25 @@ int main(void) {
         NSCAssert([[reopened shortcutFor:FirstThird].name isEqual:@"ctrl+cmd+left"], @"duplicate overwrote existing value");
         NSCAssert([[reopened aliasesFor:mail] isEqual:aliases], @"aliases did not persist");
 
+        NSCAssert(!store.snippetsEnabled && !store.snippets.count, @"snippets default off");
+        NSCAssert([store saveSnippet:@":hello" replacement:@"First\nSecond" private:NO replacing:nil error:&error], @"%@", error);
+        NSCAssert([store saveSnippet:@":work" replacement:@"Local only" private:YES replacing:nil error:&error], @"%@", error);
+        NSCAssert([store saveSnippetsEnabled:YES error:&error], @"%@", error);
+        [reopened reload];
+        NSCAssert(reopened.snippetsEnabled && [reopened.snippets[@":hello"] isEqual:@"First\nSecond"], @"shared snippet");
+        NSCAssert([reopened isPrivateSnippet:@":work"] && [reopened.snippets[@":work"] isEqual:@"Local only"], @"private snippet");
+        NSString *shared = [NSString stringWithContentsOfURL:config encoding:NSUTF8StringEncoding error:&error];
+        NSCAssert(![shared containsString:@"Local only"] && ![shared containsString:@":work"], @"private snippet leaked");
+        NSURL *local = [config.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"private.json"];
+        NSCAssert([fs attributesOfItemAtPath:local.path error:&error].filePosixPermissions == 0600, @"private file permissions");
+        for (NSString *bad in @[@"", @":", @"bad", @":with space", @":hello", @":hell", @":hello2", @":work"]) {
+            NSCAssert(![store saveSnippet:bad replacement:@"test" private:NO replacing:nil error:&error], @"accepted %@", bad);
+        }
+        NSCAssert([store saveSnippet:@":hi" replacement:@"Updated" private:NO replacing:@":hello" error:&error], @"%@", error);
+        NSCAssert([store saveSnippet:@":work" replacement:nil private:YES replacing:@":work" error:&error], @"%@", error);
+        [reopened reload];
+        NSCAssert(reopened.snippets.count == 1 && [reopened.snippets[@":hi"] isEqual:@"Updated"], @"rename or delete failed");
+
         NSURL *link = [root URLByAppendingPathComponent:@"symlink.json"];
         NSCAssert([fs createSymbolicLinkAtPath:link.path withDestinationPath:@"bloodcast/config.json" error:&error], @"%@", error);
         store = [[AppConfig alloc] initWithFile:link];

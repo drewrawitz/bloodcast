@@ -5,9 +5,10 @@ Package {
     ffi: Ffi {
         symbols: ["bc_*"]
         macos: Link {
-            c_sources: ["mac.m", "Settings.m", "ApplicationsView.m", "Shortcut.m", "Toast.m", "Clipboard.m", "AppConfig.m", "AppIndex.m"]
+            c_sources: ["mac.m", "Settings.m", "Snippets.m", "SnippetsView.m", "ApplicationsView.m", "Shortcut.m", "Toast.m", "Clipboard.m", "AppConfig.m", "AppIndex.m"]
             include_dirs: ["."]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            libs: ["sqlite3"]
             frameworks: ["AppKit", "Carbon", "ApplicationServices", "IOKit", "ImageIO", "ServiceManagement"]
         }
     }

@@ -1,5 +1,6 @@
 #import "Clipboard.h"
 #import <ImageIO/ImageIO.h>
+#import <sqlite3.h>
 
 static const NSUInteger payloadLimit = 64 * 1024 * 1024;
 static const NSUInteger pixelLimit = 64000000;
@@ -10,6 +11,7 @@ static const NSUInteger pixelLimit = 64000000;
 @property(copy) NSPasteboardType type;
 @property(copy) id payload;
 @property NSUInteger cost;
+@property sqlite3_int64 identifier;
 @end
 
 static NSImage *scaledImage(CGImageSourceRef source, NSUInteger maxPixels, NSUInteger *bytes) {
@@ -27,7 +29,14 @@ static NSImage *scaledImage(CGImageSourceRef source, NSUInteger maxPixels, NSUIn
     return result;
 }
 
+static NSArray<NSString *> *imageTypes(void) {
+    return @[NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg",
+             @"public.heic", @"com.compuserve.gif", @"org.webmproject.webp"];
+}
+
 @implementation Clip
+- (NSString *)text { return self.thumbnail ? nil : self.payload; }
+
 + (instancetype)imageFrom:(NSData *)data type:(NSPasteboardType)type {
     if (!data.length || data.length > payloadLimit) return nil;
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
@@ -54,14 +63,16 @@ static NSImage *scaledImage(CGImageSourceRef source, NSUInteger maxPixels, NSUIn
         if ([board.types containsObject:type]) return nil;
 
     // Preserve the original bytes, preferring compressed PNG over a TIFF alternative.
-    for (NSPasteboardType type in @[NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg",
-                                    @"public.heic", @"com.compuserve.gif", @"org.webmproject.webp"]) {
+    for (NSPasteboardType type in imageTypes()) {
         if (![board.types containsObject:type]) continue;
         Clip *image = [self imageFrom:[board dataForType:type] type:type];
         if (image) return image;
     }
 
-    NSString *text = [board stringForType:NSPasteboardTypeString];
+    return [self textFrom:[board stringForType:NSPasteboardTypeString]];
+}
+
++ (instancetype)textFrom:(NSString *)text {
     if (!text.length || text.length > 65536) return nil;
     Clip *clip = [Clip new];
     clip.type = NSPasteboardTypeString;
@@ -111,44 +122,135 @@ static NSImage *scaledImage(CGImageSourceRef source, NSUInteger maxPixels, NSUIn
 @end
 
 @implementation ClipboardHistory {
-    NSMutableArray<Clip *> *_entries;
-    NSUInteger _bytes;
+    NSArray<Clip *> *_entries;
+    sqlite3 *_db;
 }
 
-- (instancetype)init {
-    if ((self = [super init])) _entries = [NSMutableArray array];
+- (void)dealloc { sqlite3_close(_db); }
+
+- (instancetype)initWithFile:(NSURL *)file error:(NSError **)error {
+    if (!(self = [super init])) return nil;
+    NSFileManager *fs = NSFileManager.defaultManager;
+    NSURL *folder = file.URLByDeletingLastPathComponent;
+    if (![fs createDirectoryAtURL:folder withIntermediateDirectories:YES
+                       attributes:@{NSFilePosixPermissions: @0700} error:error]) return nil;
+    [folder setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    if (![fs fileExistsAtPath:file.path] &&
+        ![fs createFileAtPath:file.path contents:nil attributes:@{NSFilePosixPermissions: @0600}]) {
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteNoPermissionError userInfo:@{NSURLErrorKey:file}];
+        return nil;
+    }
+    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW;
+    if (sqlite3_open_v2(file.fileSystemRepresentation, &_db, flags, NULL) != SQLITE_OK ||
+        sqlite3_exec(_db, "PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS clips "
+                     "(id INTEGER PRIMARY KEY, type TEXT NOT NULL, payload BLOB NOT NULL)", NULL, NULL, NULL) != SQLITE_OK ||
+        ![self load]) {
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError userInfo:@{
+            NSLocalizedDescriptionKey: [NSString stringWithUTF8String:sqlite3_errmsg(_db)]}];
+        return nil;
+    }
     return self;
 }
 
-- (NSArray<Clip *> *)items { return [_entries copy]; }
+- (BOOL)load {
+    sqlite3_stmt *query = NULL;
+    if (sqlite3_prepare_v2(_db, "SELECT id,type,payload FROM clips ORDER BY id DESC LIMIT 100", -1,
+                           &query, NULL) != SQLITE_OK) return NO;
+    NSMutableArray *entries = [NSMutableArray array];
+    NSUInteger bytes = 0;
+    int status;
+    while ((status = sqlite3_step(query)) == SQLITE_ROW) {
+        @autoreleasepool {
+            NSString *type = [NSString stringWithUTF8String:(const char *)sqlite3_column_text(query, 1)];
+            int length = sqlite3_column_bytes(query, 2);
+            if (!length || length > (int)payloadLimit) continue;
+            NSData *data = [NSData dataWithBytes:sqlite3_column_blob(query, 2) length:length];
+            Clip *clip = nil;
+            if ([type isEqual:NSPasteboardTypeString])
+                clip = [Clip textFrom:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
+            else if ([imageTypes() containsObject:type])
+                clip = [Clip imageFrom:data type:type];
+            if (!clip || bytes + clip.cost > payloadLimit) continue;
+            clip.identifier = sqlite3_column_int64(query, 0);
+            [entries addObject:clip];
+            bytes += clip.cost;
+        }
+    }
+    sqlite3_finalize(query);
+    _entries = entries.copy;
+    return status == SQLITE_DONE;
+}
+
+- (NSArray<Clip *> *)items { return _entries; }
+
+// Keep the new payload and any evictions in one transaction. Unchanged images
+// stay on disk even when a small text clip is copied or deleted.
+- (BOOL)commit:(NSArray<Clip *> *)entries writing:(Clip *)clip {
+    BOOL ok = sqlite3_exec(_db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
+    if (ok && clip) {
+        sqlite3_stmt *insert = NULL;
+        __attribute__((objc_precise_lifetime)) NSData *data = clip.thumbnail ? clip.payload : [clip.text dataUsingEncoding:NSUTF8StringEncoding];
+        ok = data && sqlite3_prepare_v2(_db, "INSERT OR REPLACE INTO clips VALUES(?,?,?)", -1, &insert, NULL) == SQLITE_OK
+            && sqlite3_bind_int64(insert, 1, clip.identifier) == SQLITE_OK
+            && sqlite3_bind_text(insert, 2, clip.type.UTF8String, -1, SQLITE_TRANSIENT) == SQLITE_OK
+            && sqlite3_bind_blob(insert, 3, data.bytes, (int)data.length, SQLITE_STATIC) == SQLITE_OK
+            && sqlite3_step(insert) == SQLITE_DONE;
+        sqlite3_finalize(insert);
+    }
+    if (ok) {
+        NSMutableArray *ids = [NSMutableArray array];
+        for (Clip *entry in entries) [ids addObject:@(entry.identifier).stringValue];
+        NSString *sql = entries.count ? [NSString stringWithFormat:@"DELETE FROM clips WHERE id NOT IN (%@)",
+                                         [ids componentsJoinedByString:@","]] : @"DELETE FROM clips";
+        ok = sqlite3_exec(_db, sql.UTF8String, NULL, NULL, NULL) == SQLITE_OK
+            && sqlite3_exec(_db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
+    }
+    if (!ok) {
+        sqlite3_exec(_db, "ROLLBACK", NULL, NULL, NULL);
+        if (self.saveFailed) self.saveFailed();
+        return NO;
+    }
+    _entries = entries.copy;
+    return YES;
+}
+
+- (BOOL)insert:(Clip *)clip replacing:(Clip *)old {
+    if (!clip || clip.cost > payloadLimit) return NO;
+    clip.identifier = old ? old.identifier : _entries.firstObject.identifier + 1;
+    NSMutableArray *entries = [NSMutableArray array];
+    if (!old) [entries addObject:clip];
+    for (Clip *prior in _entries) {
+        if (prior == old) [entries addObject:clip];
+        else if (![prior.type isEqual:clip.type] || ![prior.payload isEqual:clip.payload]) [entries addObject:prior];
+    }
+    NSUInteger bytes = 0;
+    for (Clip *entry in entries) bytes += entry.cost;
+    while (entries.count > 100 || bytes > payloadLimit) {
+        NSUInteger index = entries.count - 1;
+        if (entries[index] == clip) index--;
+        bytes -= [entries[index] cost];
+        [entries removeObjectAtIndex:index];
+    }
+    return [self commit:entries writing:clip];
+}
 
 - (BOOL)captureFrom:(NSPasteboard *)board {
     NSInteger version = board.changeCount;
     Clip *clip = [Clip readFrom:board];
-    if (!clip || board.changeCount != version || clip.cost > payloadLimit) return NO;
-    NSUInteger index = [_entries indexOfObjectPassingTest:^BOOL(Clip *prior, __unused NSUInteger i, __unused BOOL *stop) {
-        return [prior.type isEqual:clip.type] && [prior.payload isEqual:clip.payload];
-    }];
-    if (index != NSNotFound) [self removeClip:_entries[index]];
-    [_entries insertObject:clip atIndex:0];
-    _bytes += clip.cost;
-    while (_entries.count > 100 || _bytes > payloadLimit) {
-        _bytes -= _entries.lastObject.cost;
-        [_entries removeLastObject];
-    }
-    return YES;
+    return board.changeCount == version && [self insert:clip replacing:nil];
+}
+
+- (BOOL)replaceClip:(Clip *)clip withText:(NSString *)text {
+    if (!clip.text || ![_entries containsObject:clip]) return NO;
+    return [self insert:[Clip textFrom:text] replacing:clip];
 }
 
 - (BOOL)removeClip:(Clip *)clip {
-    NSUInteger index = [_entries indexOfObjectIdenticalTo:clip];
-    if (index == NSNotFound) return NO;
-    _bytes -= clip.cost;
-    [_entries removeObjectAtIndex:index];
-    return YES;
+    if (![_entries containsObject:clip]) return NO;
+    NSMutableArray *entries = _entries.mutableCopy;
+    [entries removeObject:clip];
+    return [self commit:entries writing:nil];
 }
 
-- (void)clear {
-    [_entries removeAllObjects];
-    _bytes = 0;
-}
+- (BOOL)clear { return [self commit:@[] writing:nil]; }
 @end

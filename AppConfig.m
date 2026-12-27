@@ -2,7 +2,8 @@
 
 @interface AppConfig ()
 @property NSURL *file;
-@property NSDictionary *document;
+@property NSDictionary *document, *localDocument;
+@property NSURL *localFile;
 @end
 
 @implementation AppConfig
@@ -15,6 +16,7 @@
 - (instancetype)initWithFile:(NSURL *)file {
     if ((self = [super init])) {
         _file = file;
+        _localFile = [file.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"private.json"];
         [self reload];
     }
     return self;
@@ -78,9 +80,68 @@
     return [self saveValue:@(enabled) key:@"clipboardHistoryEnabled" identifier:nil error:error];
 }
 
+- (BOOL)snippetsEnabled { return [self.document[@"snippetsEnabled"] boolValue]; }
+
+- (BOOL)saveSnippetsEnabled:(BOOL)enabled error:(NSError **)error {
+    return [self saveValue:@(enabled) key:@"snippetsEnabled" identifier:nil error:error];
+}
+
+- (BOOL)isPrivateSnippet:(NSString *)trigger { return self.localDocument[@"snippets"][trigger] != nil; }
+
+- (NSDictionary *)snippets {
+    NSMutableDictionary *all = [NSMutableDictionary dictionaryWithDictionary:self.document[@"snippets"]];
+    [all addEntriesFromDictionary:self.localDocument[@"snippets"] ?: @{}];
+    return all;
+}
+
+static BOOL invalidSnippet(NSError **error, NSString *message) {
+    *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError
+                            userInfo:@{NSLocalizedDescriptionKey: message}];
+    return NO;
+}
+
+static BOOL validateSnippets(NSDictionary *shared, NSDictionary *local, NSError **error) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (NSDictionary *doc in @[shared, local]) {
+        NSDictionary *entries = doc[@"snippets"];
+        if (entries && ![entries isKindOfClass:NSDictionary.class])
+            return invalidSnippet(error, @"Snippets must be a dictionary of triggers and replacements.");
+        for (NSString *key in entries) {
+            if ([key rangeOfString:@"^:[a-zA-Z0-9_-]+\\z" options:NSRegularExpressionSearch].location == NSNotFound)
+                return invalidSnippet(error, @"Start with : followed by letters, numbers, underscores or hyphens.");
+            if (![entries[key] isKindOfClass:NSString.class] || ![entries[key] length])
+                return invalidSnippet(error, @"Enter replacement text.");
+            [keys addObject:key];
+        }
+    }
+    [keys sortUsingSelector:@selector(compare:)];
+    for (NSUInteger i = 1; i < keys.count; i++)
+        if ([keys[i] hasPrefix:keys[i - 1]])
+            return invalidSnippet(error, @"Triggers must be unique. One trigger cannot start with another.");
+    return YES;
+}
+
+- (BOOL)saveSnippet:(NSString *)trigger replacement:(NSString *)text private:(BOOL)local
+          replacing:(NSString *)old error:(NSError **)error {
+    if (![self readDocument:error]) return NO;
+    if (old && !(local ? self.localDocument : self.document)[@"snippets"][old])
+        return invalidSnippet(error, @"This snippet has changed. Reopen Settings and try again.");
+    NSMutableDictionary *doc = (local ? self.localDocument : self.document).mutableCopy;
+    NSMutableDictionary *entries = [doc[@"snippets"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (old) [entries removeObjectForKey:old];
+    if (entries[trigger]) return invalidSnippet(error, @"That trigger is already in use.");
+    entries[trigger] = text;
+    doc[@"snippets"] = entries;
+    if (!validateSnippets(local ? self.document : doc, local ? doc : self.localDocument, error)) return NO;
+    if (!local) return [self writeDocument:doc error:error];
+    if (![self writeJSON:doc file:self.localFile error:error]) return NO;
+    self.localDocument = doc;
+    return YES;
+}
+
 static BOOL validDocument(id json) {
     if (![json isKindOfClass:NSDictionary.class]) return NO;
-    for (NSString *key in @[@"clipboardHistoryEnabled", @"showLauncherOnStartup", @"launchAtLogin"]) {
+    for (NSString *key in @[@"snippetsEnabled", @"clipboardHistoryEnabled", @"showLauncherOnStartup", @"launchAtLogin"]) {
         id value = json[key];
         if (value && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()) return NO;
     }
@@ -102,22 +163,29 @@ static BOOL validDocument(id json) {
 }
 
 // Retain the last good configuration while a dotfiles sync or edit is in progress.
+static NSDictionary *readJSON(NSURL *file, NSError **error) {
+    NSData *bytes = [NSData dataWithContentsOfURL:file options:0 error:error];
+    if (bytes) return [NSJSONSerialization JSONObjectWithData:bytes options:0 error:error];
+    if (![(*error).domain isEqual:NSCocoaErrorDomain] || (*error).code != NSFileReadNoSuchFileError) return nil;
+    *error = nil;
+    return @{};
+}
+
 - (BOOL)readDocument:(NSError **)error {
-    NSData *bytes = [NSData dataWithContentsOfURL:self.file options:0 error:error];
-    if (!bytes) {
-        if (![(*error).domain isEqual:NSCocoaErrorDomain] || (*error).code != NSFileReadNoSuchFileError) return NO;
-        self.document = @{};
-        *error = nil;
-        return YES;
-    }
-    id json = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:error];
+    NSDictionary *json = readJSON(self.file, error);
     if (!json) return NO;
+    NSDictionary *local = readJSON(self.localFile, error);
+    if (!local) return NO;
+    if (![local isKindOfClass:NSDictionary.class])
+        return invalidSnippet(error, @"Expected an object in private.json.");
     if (!validDocument(json)) {
         *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError userInfo:@{
             NSLocalizedDescriptionKey: @"Check shortcut names (for example cmd+space), the startup and clipboard booleans, and app aliases and visibility."
         }];
         return NO;
     }
+    if (!validateSnippets(json, local, error)) return NO;
+    self.localDocument = local;
     self.document = json;
     return YES;
 }
@@ -166,25 +234,44 @@ static BOOL validDocument(id json) {
 }
 
 - (BOOL)writeDocument:(NSDictionary *)json error:(NSError **)error {
+    if (![self writeJSON:json file:self.file error:error]) return NO;
+    self.document = json;
+    return YES;
+}
+
+- (BOOL)writeJSON:(NSDictionary *)json file:(NSURL *)file error:(NSError **)error {
     NSMutableData *data = [[NSJSONSerialization dataWithJSONObject:json
         options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes
         error:error] mutableCopy];
     if (!data) return NO;
     [data appendBytes:"\n" length:1];
     NSFileManager *fs = NSFileManager.defaultManager;
-    if (![fs createDirectoryAtURL:self.file.URLByDeletingLastPathComponent withIntermediateDirectories:YES
+    if (![fs createDirectoryAtURL:file.URLByDeletingLastPathComponent withIntermediateDirectories:YES
                        attributes:nil error:error]) return NO;
     // An atomic replacement at a symlink would sever the link to the dotfiles checkout.
-    NSURL *target = self.file.URLByResolvingSymlinksInPath;
+    NSURL *target = file.URLByResolvingSymlinksInPath;
     if ([fs destinationOfSymbolicLinkAtPath:target.path error:nil]) {
         *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:@{
             NSLocalizedDescriptionKey: @"The configuration symlink could not be resolved. Check its destination."
         }];
         return NO;
     }
-    if (![data writeToURL:target options:NSDataWritingAtomic error:error]) return NO;
-    self.document = json;
-    return YES;
+    if ([file isEqual:self.localFile]) {
+        // Set owner-only permissions before making any private data visible.
+        NSURL *temp = [target.URLByDeletingLastPathComponent URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        if (![fs createFileAtPath:temp.path contents:nil attributes:@{NSFilePosixPermissions: @0600}]) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteNoPermissionError
+                                    userInfo:@{NSURLErrorKey: file}];
+            return NO;
+        }
+        if ([data writeToURL:temp options:0 error:error]) {
+            if (rename(temp.fileSystemRepresentation, target.fileSystemRepresentation) == 0) return YES;
+            *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        }
+        [fs removeItemAtURL:temp error:nil];
+        return NO;
+    }
+    return [data writeToURL:target options:NSDataWritingAtomic error:error];
 }
 
 - (void)report:(NSError *)error {

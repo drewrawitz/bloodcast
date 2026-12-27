@@ -78,6 +78,7 @@ Clipboard history is **off by default**. Enable it in **Settings → General** t
 | --- | --- |
 | Return | Copy the clip and paste it into the app you came from |
 | ⌘ C | Copy only, preserving the original text or image |
+| ⌘ K or right-click | Copy, paste, preview, edit text, or delete a clip |
 | Space | Toggle a scrollable text or image preview |
 | ↑ / ↓ | Browse clips, including while previewing |
 | ⌘ Delete | Remove the selected entry from history, leaving the system clipboard alone |
@@ -85,11 +86,12 @@ Clipboard history is **off by default**. Enable it in **Settings → General** t
 
 Use Shift-Space for a literal space in a search. Direct paste needs Accessibility permission. If permission is missing or the destination app changes, Bloodcast leaves the clip ready for manual paste.
 
-Bloodcast remembers your preference. Clips stay in memory and disappear when you quit or disable history. Run **Clear Clipboard History** to empty the list while keeping capture on.
+Clips survive restarts. **Edit** updates the text in history and leaves the system clipboard alone. Run **Clear Clipboard History** to empty the list while keeping capture on. Disabling history stops capture and removes saved clips.
 
 <details>
 <summary>Clipboard limits and privacy</summary>
 
+- Bloodcast saves history locally in `~/Library/Application Support/Bloodcast/Clipboard/history.sqlite`, outside your dotfiles. The database is owner-only and is not encrypted by Bloodcast. The folder is marked for exclusion from backups.
 - History holds up to 100 entries or 64 MiB of data and thumbnails. Bloodcast checks for changes every half second, so rapid copies can be missed.
 - Text is limited to 65,536 UTF-16 units per clip. Images up to 64 megapixels retain their original bytes. Supported pasteboard types include PNG, TIFF, JPEG, HEIC, GIF and WebP when available through ImageIO.
 - Copy the image itself to capture it. Copying a file in Finder can put a file reference on the pasteboard instead.
@@ -118,6 +120,16 @@ Bloodcast remembers your preference. Clips stay in memory and disappear when you
 | <kbd>⌃ ⌘ Space</kbd> | Maximize within the visible desktop |
 
 Window commands need **System Settings → Privacy & Security → Accessibility** access. Grant it to Bloodcast and retry the command. If you rebuild often, [local signing](#local-signing) can preserve that grant. Some apps enforce minimum window sizes.
+
+### Browse and expand snippets
+
+Type `snippets` in the launcher and press Return to open **Bloodcast Snippets**. Search by trigger or replacement, use ↑ and ↓ to select a snippet, then press Return to copy its full text. Press ⌘ K or right-click a snippet to copy it, paste it into the previous app, or edit it in Settings. Esc goes back. This works even when automatic expansion is off. A lock marks private snippets, which Bloodcast skips in clipboard history.
+
+Open **Settings → Snippets**, click **Add**, and enter a trigger such as `:hello` and its replacement. Turn on **Automatically expand snippets** and grant Bloodcast Accessibility access. Type the trigger in another app to expand it immediately. Double-click a row to edit it.
+
+Triggers are case-sensitive. Use a colon followed by ASCII letters, digits, underscores or hyphens. Because expansion is immediate, one trigger cannot be a prefix of another. Replacements are literal text. Bloodcast sends Unicode keyboard events without using the clipboard. It skips expansion in Bloodcast and while macOS Secure Input is active.
+
+Shared snippets live in `config.json` under `"snippets"`, for example `{":hello": "Hello there!"}`. The switch saves `snippetsEnabled`, which defaults to false. Select **Private** when creating a snippet to save it in an owner-only `private.json` beside the config file. Keep that file out of version control. Both files store plain text.
 
 ## Dotfiles
 
@@ -163,7 +175,7 @@ make test-clipboard  # Image and text round trips on a private macOS pasteboard
 make app             # Build the app without launching it
 ```
 
-Only one Bloodcast session runs at a time. Opening a second copy leaves the first session alone. To explicitly switch between builds, use `make switch` to rebuild and start the workspace copy or `make switch-installed` to start `~/Applications/Bloodcast.app`. Both commands end the previous session, clearing clipboard history and stopping Caffeinate.
+Only one Bloodcast session runs at a time. Opening a second copy leaves the first session alone. To explicitly switch between builds, use `make switch` to rebuild and start the workspace copy or `make switch-installed` to start `~/Applications/Bloodcast.app`. Both commands end the previous session and stop Caffeinate. Saved clipboard history carries over between builds that support it.
 
 ### Local signing
 

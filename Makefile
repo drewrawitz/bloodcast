@@ -43,10 +43,12 @@ test:
 	blood test
 	blood check
 	blood lint
-	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Settings.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
+	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Settings.m Snippets.m SnippetsView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
 	mkdir -p build
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit Shortcut.m AppConfig.m tests/AppConfigTests.m -o build/AppConfigTests
 	build/AppConfigTests
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework Carbon -framework ApplicationServices Snippets.m tests/SnippetTests.m -o build/SnippetTests
+	build/SnippetTests
 	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework ServiceManagement tests/LoginItemTests.m -o build/LoginItemTests
 	build/LoginItemTests
 	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation AppIndex.m tests/AppIndexTests.m -o build/AppIndexTests
@@ -54,7 +56,7 @@ test:
 
 test-clipboard:
 	mkdir -p build
-	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework ImageIO Clipboard.m tests/ClipboardTests.m -o build/ClipboardTests
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework ImageIO -lsqlite3 Clipboard.m tests/ClipboardTests.m -o build/ClipboardTests
 	build/ClipboardTests
 
 build/Bloodcast.icns: resources/Bloodcast.png

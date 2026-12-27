@@ -84,6 +84,8 @@ static NSColor *accent(void) {
 @property(copy) NSString *appID;
 @property NSImage *thumbnail;
 @property Clip *clip;
+@property(copy) NSString *replacement;
+@property BOOL privateSnippet;
 @property(copy) void (^action)(void);
 @property uint64_t score;
 @property BOOL keepOpen;
@@ -196,6 +198,10 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
     if (!ok) NSBeep();
 }
 
+typedef NS_ENUM(NSInteger, LauncherPage) {
+    LauncherHome, LauncherClipboard, LauncherSnippets
+};
+
 @interface Launcher : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDelegate,
                                NSTableViewDataSource, NSWindowDelegate>
 @property Panel *panel;
@@ -208,7 +214,7 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
 @property ClipboardHistory *history;
 @property NSTimer *poll, *timer, *countdown;
 @property NSInteger change;
-@property BOOL clips;
+@property LauncherPage page;
 @property NSView *preview;
 @property IOPMAssertionID assertion;
 @property pid_t target;
@@ -232,7 +238,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     }
     if (key.id == ShowLauncher) [launcher toggle];
     else if (key.id == ShowClipboard) {
-        if (launcher.panel.visible && launcher.clips) [launcher.panel orderOut:nil];
+        if (launcher.panel.visible && launcher.page == LauncherClipboard) [launcher.panel orderOut:nil];
         else [launcher showHistory];
     }
     else {
@@ -245,7 +251,6 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 
 @implementation Launcher
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    self.history = [ClipboardHistory new];
     self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSImage *mark = [NSApp.applicationIconImage copy];
     mark.size = NSMakeSize(22, 22);
@@ -263,7 +268,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         alert(@"Couldn’t load Bloodcast preferences", migrationError.localizedDescription);
     self.settings = [[Settings alloc] initWithConfig:self.config];
     __weak Launcher *owner = self;
-    [self setRecording:self.config.clipboardHistoryEnabled];
+    if (!migrationError) [self setRecording:self.config.clipboardHistoryEnabled];
     self.config.changed = ^(NSString *message) {
         if (owner.panel.visible) [owner refresh];
         showToast(message);
@@ -283,7 +288,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)refreshApplications {
     self.apps = applications();
     [self.settings applicationsDidChange];
-    if (self.panel.visible && !self.clips && self.cup.hidden) [self refreshKeepingSelection];
+    if (self.panel.visible && self.page == LauncherHome && self.cup.hidden) [self refreshKeepingSelection];
 }
 
 // Background indexing and clipboard changes shouldn't redirect Return.
@@ -452,7 +457,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self resetInterval];
     [self reloadConfig];
     self.target = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-    self.clips = NO;
+    self.page = LauncherHome;
     self.search.stringValue = @"";
     [self refresh];
     NSScreen *screen = NSScreen.mainScreen;
@@ -469,16 +474,21 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self.countdown invalidate];
     [self closePreview];
     [self.panel orderOut:nil];
-    if (self.clips) {
+    if (self.page != LauncherHome) {
         self.rows = @[];
         [self.table reloadData];
     }
 }
 
-- (void)copyText:(NSString *)text {
+- (void)copyText:(NSString *)text concealed:(BOOL)concealed paste:(BOOL)paste {
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    [item setString:text forType:NSPasteboardTypeString];
+    if (concealed) [item setData:[NSData data] forType:@"org.nspasteboard.ConcealedType"];
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     [board clearContents];
-    showToast([board setString:text forType:NSPasteboardTypeString] ? @"Copied to clipboard" : @"Couldn’t copy result");
+    if (![board writeObjects:@[item]]) { showToast(@"Couldn’t copy text"); return; }
+    if (paste) [self pasteFrom:board];
+    else showToast(@"Copied to clipboard");
 }
 
 - (void)releaseAssertion {
@@ -487,7 +497,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (self.assertion) IOPMAssertionRelease(self.assertion);
     self.assertion = 0;
     [self updateTooltip];
-    if (self.panel.visible && !self.clips) [self refresh];
+    if (self.panel.visible && self.page == LauncherHome) [self refresh];
 }
 
 - (void)stopAwake {
@@ -543,7 +553,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (board.changeCount == self.change) return;
     self.change = board.changeCount;
     if (![self.history captureFrom:board]) return;
-    if (self.clips && self.panel.visible) [self refreshKeepingSelection];
+    if (self.page == LauncherClipboard && self.panel.visible) [self refreshKeepingSelection];
 }
 
 - (void)toggleHistory {
@@ -560,12 +570,23 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 }
 
 - (void)setRecording:(BOOL)enabled {
-    if (enabled == (self.poll != nil)) return;
+    NSFileManager *fs = NSFileManager.defaultManager;
+    NSURL *support = [fs URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *file = [support URLByAppendingPathComponent:@"Bloodcast/Clipboard/history.sqlite"];
+    NSError *error = nil;
     if (!enabled) {
         [self.poll invalidate];
         self.poll = nil;
-        [self.history clear];
-    } else {
+        self.history = nil;
+        if (![fs removeItemAtURL:file error:&error] && error.code != NSFileNoSuchFileError)
+            alert(@"Couldn’t remove saved clipboard history", error.localizedDescription);
+    } else if (!self.poll) {
+        self.history = [[ClipboardHistory alloc] initWithFile:file error:&error];
+        if (!self.history) {
+            alert(@"Couldn’t open clipboard history", error.localizedDescription);
+            return;
+        }
+        self.history.saveFailed = ^{ showToast(@"Couldn’t save clipboard history"); };
         self.change = NSPasteboard.generalPasteboard.changeCount;
         self.poll = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer) {
             [self capture];
@@ -575,8 +596,12 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 
 - (void)showHistory {
     if (!self.panel.visible) [self toggle];
+    [self showPage:LauncherClipboard];
+}
+
+- (void)showPage:(LauncherPage)page {
     [self.panel makeFirstResponder:self.search];
-    self.clips = YES;
+    self.page = page;
     self.search.stringValue = @"";
     [self refresh];
 }
@@ -587,6 +612,11 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     Entry *clips = entry(@"Clipboard History", [self.settings shortcutLabel:ShowClipboard], @"clipboard", ^{ [owner showHistory]; });
     clips.keepOpen = YES;
     [items addObject:clips];
+    Entry *snippets = entry(@"Bloodcast Snippets", @"Browse and copy", @"text.quote", ^{
+        [owner showPage:LauncherSnippets];
+    });
+    snippets.keepOpen = YES;
+    [items addObject:snippets];
     [self addCaffeinateCommands:items];
     [items addObject:entry(@"Settings", @"⌘ ,", @"gearshape", ^{ [owner showSettings]; })];
     NSArray *symbols = @[@"rectangle.lefthalf.inset.filled", @"rectangle.center.inset.filled",
@@ -596,8 +626,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (!self.search.stringValue.length) return items;
     if (self.poll) {
         [items addObject:entry(@"Clear Clipboard History", @"Forget all entries", @"trash", ^{
-            [owner.history clear];
-            showToast(@"Clipboard history cleared");
+            if ([owner.history clear]) showToast(@"Clipboard history cleared");
         })];
         [items addObject:entry(@"Disable Clipboard History", @"Stop and clear", @"clipboard", ^{
             [owner toggleHistory];
@@ -648,23 +677,40 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     __weak Launcher *owner = self;
     NSString *query = fold([self.search.stringValue stringByTrimmingCharactersInSet:
         NSCharacterSet.whitespaceAndNewlineCharacterSet]);
-    self.search.placeholderString = self.clips ? @"Search clipboard history" : @"Search apps, commands, or calculate";
-    self.footer.stringValue = self.clips ? @"Clipboard History    ·    esc to go back" :
-        self.status.button.toolTip ?: @"Bloodcast";
     [self.countdown invalidate];
-    if (self.timer && !self.clips) {
+    if (self.timer && self.page == LauncherHome) {
         [self updateCountdown];
         self.countdown = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
             [owner updateCountdown];
         }];
     }
-    BOOL timed = !self.clips && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
+    BOOL timed = self.page == LauncherHome && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
     self.cup.hidden = !timed;
     self.search.frame = NSMakeRect(58, 397, timed ? 234 : 580, 32);
     for (NSTextField *field in self.units) field.hidden = !timed;
     if (!timed) [self resetInterval];
     NSMutableArray<Entry *> *results = [NSMutableArray array];
-    if (self.clips) {
+    self.table.rowHeight = self.page == LauncherSnippets ? 53 : 46;
+    if (self.page == LauncherSnippets) {
+        self.search.placeholderString = @"Search snippets";
+        self.footer.stringValue = @"Bloodcast Snippets    ·    esc to go back";
+        NSDictionary *snippets = self.config.snippets;
+        for (NSString *trigger in [snippets.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+            NSString *text = snippets[trigger];
+            if (query.length && ![trigger localizedStandardContainsString:query] &&
+                ![text localizedStandardContainsString:query]) continue;
+            BOOL local = [self.config isPrivateSnippet:trigger];
+            NSString *preview = [[text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
+                                  componentsJoinedByString:@" "];
+            Entry *snippet = entry(trigger, preview, local ? @"lock.fill" : @"text.quote", nil);
+            snippet.replacement = text;
+            snippet.privateSnippet = local;
+            [results addObject:snippet];
+        }
+        self.empty.stringValue = snippets.count ? @"No matching snippets" : @"Add snippets in Settings → Snippets";
+    } else if (self.page == LauncherClipboard) {
+        self.search.placeholderString = @"Search clipboard history";
+        self.footer.stringValue = @"Clipboard History    ·    esc to go back";
         if (!self.poll) {
             [results addObject:entry(@"Enable Clipboard History", @"Text and images", @"clipboard", ^{
                 [owner toggleHistory];
@@ -681,6 +727,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         }
         self.empty.stringValue = self.history.items.count ? @"No matching clips" : @"Newly copied text and images will appear here";
     } else {
+        self.search.placeholderString = @"Search apps, commands, or calculate";
+        if (!self.timer) self.footer.stringValue = self.status.button.toolTip ?: @"Bloodcast";
         self.empty.stringValue = @"No matching apps or commands";
         const char *q = query.UTF8String;
         size_t length = strlen(q);
@@ -706,7 +754,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         if (bc_calculate(q, length, &value, 1)) {
             NSString *answer = [NSString stringWithFormat:@"%.14g", value];
             [results insertObject:entry(answer, @"Copy result", @"equal.circle", ^{
-                [owner copyText:answer];
+                [owner copyText:answer concealed:NO paste:NO];
             }) atIndex:0];
         }
         for (NSString *prefix in @[@"caffeinate for ", @"caffeinate ", @"caf "]) {
@@ -761,9 +809,10 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.hint.frame = clip ? NSMakeRect(205, 11, 433, 18) : NSMakeRect(410, 11, 228, 18);
     if (clip) {
         self.footer.stringValue = self.preview ? @"Clipboard Preview" : @"Clipboard History";
-        self.hint.stringValue = self.preview ? @"Space  Close      ⌘ ⌫  Delete      ⌘ C  Copy      ↩  Paste" :
-                                               @"Space  Preview      ⌘ ⌫  Delete      ⌘ C  Copy      ↩  Paste";
+        self.hint.stringValue = self.preview ? @"Space  Close      ⌘ K  Actions      ⌘ C  Copy      ↩  Paste" :
+                                               @"Space  Preview      ⌘ K  Actions      ⌘ C  Copy      ↩  Paste";
     } else if (!self.cup.hidden) self.hint.stringValue = @"⇥  Next field      ↩  Select";
+    else if (self.page == LauncherSnippets) self.hint.stringValue = self.rows.count ? @"⌘ K  Actions      ↩  Copy" : @"";
     else if (self.selectedEntry.url) self.hint.stringValue = @"⌘ K  Actions      ↩  Open";
     else self.hint.stringValue = self.rows.count ? @"↑ ↓  Navigate      ↩  Select" : @"esc  Back";
 }
@@ -776,16 +825,25 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 
 - (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     Entry *e = self.rows[row];
-    NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, column.width, 46)];
+    NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, column.width, tableView.rowHeight)];
     NSImage *image = e.url ? [NSWorkspace.sharedWorkspace iconForFile:e.url.path] : (e.thumbnail ?: icon(e.symbol));
     NSImageView *view = [NSImageView imageViewWithImage:image ?: icon(@"rectangle")];
-    view.frame = NSMakeRect(12, 9, 28, 28);
+    view.frame = NSMakeRect(12, floor((tableView.rowHeight - 28) / 2), 28, 28);
     view.imageScaling = NSImageScaleProportionallyUpOrDown;
     if (!e.url && !e.thumbnail) {
         view.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:19 weight:NSFontWeightMedium];
         view.contentTintColor = accent();
     }
     [cell addSubview:view];
+    if (self.page == LauncherSnippets) {
+        NSTextField *trigger = label(NSMakeRect(51, 26, 573, 21), 15, NSFontWeightMedium, NSColor.labelColor);
+        trigger.stringValue = e.title;
+        [cell addSubview:trigger];
+        NSTextField *preview = label(NSMakeRect(51, 6, 573, 18), 13, NSFontWeightRegular, NSColor.secondaryLabelColor);
+        preview.stringValue = e.detail;
+        [cell addSubview:preview];
+        return cell;
+    }
     NSTextField *detail = label(NSMakeRect(414, 14, 210, 18), 13, NSFontWeightRegular, NSColor.secondaryLabelColor);
     detail.alignment = NSTextAlignmentRight;
     detail.stringValue = e.detail;
@@ -799,16 +857,36 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 
 - (NSMenu *)actionsForRow:(NSInteger)row {
     if (row < 0 || (NSUInteger)row >= self.rows.count) return nil;
-    Entry *app = self.rows[row];
-    if (!app.url) return nil;
-    NSMenu *menu = [self.config menuForURL:app.url];
+    Entry *result = self.rows[row];
+    if (result.replacement || result.clip) {
+        NSMenu *menu = [NSMenu new];
+        [menu addItemWithTitle:@"Copy" action:@selector(copyResult:) keyEquivalent:@""];
+        [menu addItemWithTitle:@"Paste" action:@selector(pasteResult:) keyEquivalent:@""];
+        [menu addItem:NSMenuItem.separatorItem];
+        if (result.clip) {
+            [menu addItemWithTitle:self.preview ? @"Close Preview" : @"Preview" action:@selector(previewFromMenu:) keyEquivalent:@""];
+            if (result.clip.text) [menu addItemWithTitle:@"Edit…" action:@selector(editClip:) keyEquivalent:@""];
+            [menu addItem:NSMenuItem.separatorItem];
+            [menu addItemWithTitle:@"Delete" action:@selector(deleteFromMenu:) keyEquivalent:@""];
+        } else {
+            [menu addItemWithTitle:@"Edit…" action:@selector(editSnippet:) keyEquivalent:@""];
+        }
+        for (NSMenuItem *item in menu.itemArray) {
+            if (item.separatorItem) continue;
+            item.target = self;
+            item.representedObject = result;
+        }
+        return menu;
+    }
+    if (!result.url) return nil;
+    NSMenu *menu = [self.config menuForURL:result.url];
     NSMenuItem *open = [menu insertItemWithTitle:@"Open" action:@selector(openFromMenu:) keyEquivalent:@"" atIndex:0];
     open.target = self;
-    open.representedObject = app;
+    open.representedObject = result;
     NSMenuItem *reveal = [menu insertItemWithTitle:@"Show in Finder" action:@selector(revealFromMenu:) keyEquivalent:@"\r" atIndex:1];
     reveal.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     reveal.target = self;
-    reveal.representedObject = app;
+    reveal.representedObject = result;
     [menu insertItem:NSMenuItem.separatorItem atIndex:2];
     return menu;
 }
@@ -831,20 +909,77 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         if (!event.isARepeat) [self deleteClip:clip];
         return YES;
     }
-    Entry *app = self.selectedEntry;
-    if (!app.url) return NO;
-    if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) {
-        [self revealApplication:app];
+    Entry *selected = self.selectedEntry;
+    if (selected.url && (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter)) {
+        [self revealApplication:selected];
         return YES;
     }
     if (![event.charactersIgnoringModifiers.lowercaseString isEqual:@"k"]) return NO;
     NSInteger row = self.table.selectedRow;
+    NSMenu *menu = self.table.contextMenu(row);
+    if (!menu) return NO;
+    if (self.preview) {
+        [menu popUpMenuPositioningItem:menu.itemArray.firstObject atLocation:NSMakePoint(44, NSMidY(self.preview.bounds))
+                               inView:self.preview];
+        return YES;
+    }
     [self.table scrollRowToVisible:row];
     NSRect rect = [self.table rectOfRow:row];
-    NSMenu *menu = self.table.contextMenu(row);
     [menu popUpMenuPositioningItem:menu.itemArray.firstObject
                        atLocation:NSMakePoint(44, NSMidY(rect)) inView:self.table];
     return YES;
+}
+
+- (void)useResult:(Entry *)result paste:(BOOL)paste {
+    if (result.clip) { [self useClip:result.clip paste:paste]; return; }
+    [self.panel orderOut:nil];
+    [self copyText:result.replacement concealed:result.privateSnippet paste:paste];
+}
+
+- (void)copyResult:(NSMenuItem *)sender { [self useResult:sender.representedObject paste:NO]; }
+- (void)pasteResult:(NSMenuItem *)sender { [self useResult:sender.representedObject paste:YES]; }
+- (void)previewFromMenu:(NSMenuItem *)sender { [self togglePreview:[sender.representedObject clip]]; }
+- (void)deleteFromMenu:(NSMenuItem *)sender { [self deleteClip:[sender.representedObject clip]]; }
+
+- (void)editClip:(NSMenuItem *)sender {
+    Clip *clip = [sender.representedObject clip];
+    [self.panel orderOut:nil];
+    NSAlert *editor = [NSAlert new];
+    editor.messageText = @"Edit Clipboard Entry";
+    editor.informativeText = @"Changes apply to history only. Your current clipboard stays the same.";
+    NSScrollView *scroll = [NSTextView scrollableTextView];
+    scroll.frame = NSMakeRect(0, 0, 420, 180);
+    scroll.borderType = NSBezelBorder;
+    NSTextView *text = scroll.documentView;
+    text.richText = NO;
+    text.font = [NSFont systemFontOfSize:13];
+    text.textContainerInset = NSMakeSize(4, 5);
+    text.automaticQuoteSubstitutionEnabled = NO;
+    text.automaticDashSubstitutionEnabled = NO;
+    text.automaticTextReplacementEnabled = NO;
+    text.automaticSpellingCorrectionEnabled = NO;
+    text.string = clip.text;
+    [text setAccessibilityLabel:@"Clip text"];
+    editor.accessoryView = scroll;
+    [editor addButtonWithTitle:@"Save"];
+    [editor addButtonWithTitle:@"Cancel"];
+    editor.window.initialFirstResponder = text;
+    [NSApp activate];
+    while ([editor runModal] == NSAlertFirstButtonReturn) {
+        if (!text.string.length || text.string.length > 65536) {
+            editor.informativeText = @"Enter between 1 and 65,536 characters.";
+            continue;
+        }
+        if ([self.history replaceClip:clip withText:text.string]) showToast(@"Clipboard entry updated");
+        else showToast(@"Couldn’t update clipboard entry");
+        break;
+    }
+}
+
+- (void)editSnippet:(NSMenuItem *)sender {
+    Entry *snippet = sender.representedObject;
+    [self showSettings];
+    [self.settings editSnippet:snippet.title];
 }
 
 - (void)revealFromMenu:(NSMenuItem *)sender { [self revealApplication:sender.representedObject]; }
@@ -892,7 +1027,6 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 }
 
 - (void)useClip:(Clip *)clip paste:(BOOL)paste {
-    pid_t target = self.target;
     [self.panel orderOut:nil];
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     if (![clip writeTo:board]) { showToast(@"Couldn’t copy clip"); return; }
@@ -900,6 +1034,11 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         showToast(clip.thumbnail ? @"Image copied" : @"Text copied");
         return;
     }
+    [self pasteFrom:board];
+}
+
+- (void)pasteFrom:(NSPasteboard *)board {
+    pid_t target = self.target;
     // The nonactivating panel leaves the destination app frontmost. Wait for
     // its field editor to regain keyboard focus, and never paste into a new app.
     NSInteger change = board.changeCount;
@@ -927,7 +1066,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)choose {
     Entry *e = self.selectedEntry;
     if (!e) { NSBeep(); return; }
-    if (e.clip) { [self useClip:e.clip paste:YES]; return; }
+    if (e.replacement || e.clip) { [self useResult:e paste:e.clip != nil]; return; }
     if (e.url) { [self openApplication:e]; return; }
     if (!e.keepOpen) [self.panel orderOut:nil];
     e.action();
@@ -947,10 +1086,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         if (self.preview) [self closePreview];
         else if (control != self.search) {
             [self.panel makeFirstResponder:self.search];
-        } else if (self.clips) {
-            self.clips = NO;
-            self.search.stringValue = @"";
-            [self refresh];
+        } else if (self.page != LauncherHome) {
+            [self showPage:LauncherHome];
         } else [self.panel orderOut:nil];
     } else if (selector == @selector(moveUp:) || selector == @selector(moveDown:)) {
         NSInteger count = self.rows.count;

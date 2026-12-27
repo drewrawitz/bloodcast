@@ -5,6 +5,12 @@
 @property(copy) void (^changed)(NSString *message);
 + (NSString *)identifierForURL:(NSURL *)url;
 - (void)reload;
+@property(readonly) BOOL snippetsEnabled;
+@property(readonly) NSDictionary<NSString *, NSString *> *snippets;
+- (BOOL)isPrivateSnippet:(NSString *)trigger;
+- (BOOL)saveSnippetsEnabled:(BOOL)enabled error:(NSError **)error;
+- (BOOL)saveSnippet:(NSString *)trigger replacement:(NSString *)text private:(BOOL)local
+          replacing:(NSString *)old error:(NSError **)error;
 - (BOOL)importPreferences:(NSUserDefaults *)defaults error:(NSError **)error;
 - (Shortcut *)shortcutFor:(ShortcutAction)action;
 @property(readonly) BOOL launchAtLogin;
