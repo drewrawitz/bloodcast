@@ -7,6 +7,8 @@
 - (void)reload;
 - (BOOL)importPreferences:(NSUserDefaults *)defaults error:(NSError **)error;
 - (Shortcut *)shortcutFor:(ShortcutAction)action;
+@property(readonly) BOOL launchAtLogin;
+- (BOOL)saveLaunchAtLogin:(BOOL)enabled error:(NSError **)error;
 @property(readonly) BOOL showLauncherOnStartup;
 - (BOOL)saveShortcut:(Shortcut *)shortcut forAction:(ShortcutAction)action error:(NSError **)error;
 - (BOOL)saveShowLauncherOnStartup:(BOOL)show error:(NSError **)error;

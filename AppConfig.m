@@ -39,6 +39,14 @@
 
 - (NSArray<NSString *> *)configuredApps { return [self.document[@"apps"] allKeys]; }
 
+- (BOOL)launchAtLogin {
+    return [self.document[@"launchAtLogin"] boolValue];
+}
+
+- (BOOL)saveLaunchAtLogin:(BOOL)enabled error:(NSError **)error {
+    return [self saveValue:@(enabled) key:@"launchAtLogin" identifier:nil error:error];
+}
+
 - (BOOL)showLauncherOnStartup {
     return [self.document[@"showLauncherOnStartup"] ?: @YES boolValue];
 }
@@ -72,7 +80,7 @@
 
 static BOOL validDocument(id json) {
     if (![json isKindOfClass:NSDictionary.class]) return NO;
-    for (NSString *key in @[@"clipboardHistoryEnabled", @"showLauncherOnStartup"]) {
+    for (NSString *key in @[@"clipboardHistoryEnabled", @"showLauncherOnStartup", @"launchAtLogin"]) {
         id value = json[key];
         if (value && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()) return NO;
     }
@@ -132,6 +140,7 @@ static BOOL validDocument(id json) {
         NSString *key = [Shortcut configKeyFor:action];
         if (!json[key]) json[key] = [Shortcut defaultFor:action].name;
     }
+    if (!json[@"launchAtLogin"]) json[@"launchAtLogin"] = @NO;
     if (!json[@"showLauncherOnStartup"]) json[@"showLauncherOnStartup"] = [defaults boolForKey:@"StartHidden"] ? @NO : @YES;
     if (!json[@"clipboardHistoryEnabled"]) json[@"clipboardHistoryEnabled"] = @NO;
     if (![json isEqual:self.document] && ![self writeDocument:json error:error]) return NO;

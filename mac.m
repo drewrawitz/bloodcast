@@ -1,3 +1,4 @@
+#import "AppIndex.h"
 #import "Settings.h"
 #import "Toast.h"
 #import "AppConfig.h"
@@ -47,9 +48,17 @@ static NSColor *accent(void) {
 @end
 
 @interface Panel : NSPanel
+@property(copy) BOOL (^handleShortcut)(NSEvent *);
 @end
 @implementation Panel
 - (BOOL)canBecomeKeyWindow { return YES; }
+
+// The field editor in a nonactivating panel may own the keyboard while
+// another app owns the menu bar. Resolve launcher actions in this window.
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (self.handleShortcut && self.handleShortcut(event)) return YES;
+    return [super performKeyEquivalent:event];
+}
 @end
 
 @interface ResultRow : NSTableRowView
@@ -86,8 +95,7 @@ static Entry *entry(NSString *title, NSString *detail, NSString *symbol, void (^
 static NSArray<Entry *> *applications(void) {
     NSFileManager *fs = NSFileManager.defaultManager;
     NSMutableDictionary *apps = [NSMutableDictionary dictionary];
-    for (NSString *root in @[@"~/Applications", @"/Applications", @"/System/Applications",
-                             @"/System/Library/CoreServices"]) {
+    for (NSString *root in AppIndex.roots) {
         NSURL *dir = [NSURL fileURLWithPath:root.stringByExpandingTildeInPath];
         NSDirectoryEnumerator *files = [fs enumeratorAtURL:dir includingPropertiesForKeys:nil
             options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants
@@ -185,6 +193,7 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
 @property NSTextField *search, *footer, *hint, *empty;
 @property ResultsTable *table;
 @property AppConfig *config;
+@property AppIndex *index;
 @property NSStatusItem *status;
 @property NSArray<Entry *> *apps, *rows;
 @property ClipboardHistory *history;
@@ -248,10 +257,28 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.settings.changed = ^{ [owner updateTooltip]; };
     self.settings.historyEnabled = ^BOOL{ return owner.poll != nil; };
     self.settings.toggleHistory = ^{ [owner toggleHistory]; };
-    self.settings.refreshApps = ^{ owner.apps = applications(); };
+    self.settings.refreshApps = ^{ [owner refreshApplications]; };
     [self updateTooltip];
-    self.apps = applications();
+    self.index = [AppIndex new];
+    [self.index watch:^{ [owner refreshApplications]; }];
+    [self refreshApplications];
     if (self.config.showLauncherOnStartup) [self toggle];
+}
+
+- (void)refreshApplications {
+    self.apps = applications();
+    [self.settings applicationsDidChange];
+    if (!self.panel.visible || self.clips || !self.cup.hidden) return;
+    Entry *selected = self.selectedEntry;
+    [self refresh];
+    if (!selected) return;
+    NSUInteger row = [self.rows indexOfObjectPassingTest:^BOOL(Entry *item, __unused NSUInteger i, __unused BOOL *stop) {
+        return selected.url ? [item.url isEqual:selected.url] : [item.title isEqual:selected.title];
+    }];
+    if (row != NSNotFound) {
+        [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
+        [self.table scrollRowToVisible:row];
+    }
 }
 
 - (void)updateTooltip {
@@ -357,9 +384,9 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.table = [[ResultsTable alloc] initWithFrame:scroll.bounds];
     __weak Launcher *owner = self;
     self.table.contextMenu = ^NSMenu *(NSInteger row) {
-        NSURL *url = owner.rows[row].url;
-        return url ? [owner.config menuForURL:url] : nil;
+        return [owner actionsForRow:row];
     };
+    self.panel.handleShortcut = ^BOOL(NSEvent *event) { return [owner handleShortcut:event]; };
     self.table.headerView = nil;
     self.table.style = NSTableViewStylePlain;
     self.table.backgroundColor = NSColor.clearColor;
@@ -526,7 +553,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         })];
     }
     [items addObject:entry(@"Refresh Applications", @"Rescan folders", @"arrow.clockwise", ^{
-        owner.apps = applications();
+        [owner refreshApplications];
     })];
     [items addObject:entry(@"Quit Bloodcast", @"⌘ Q", @"power", ^{ [NSApp terminate:nil]; })];
     return items;
@@ -612,6 +639,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
                     uint64_t rank = [normalized isEqual:query] ? UINT64_MAX : bc_rank(bytes, strlen(bytes), q, length);
                     e.score = MAX(e.score, rank);
                 }
+                e.score = [self.index adjustedScore:e.score appID:e.appID exactName:[e.key isEqual:query]];
             }
             if (e.score) [results addObject:e];
         }
@@ -660,7 +688,20 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
         [self.table scrollRowToVisible:0];
     }
-    self.hint.stringValue = timed ? @"⇥  Next field      ↩  Select" : results.count ? @"↑ ↓  Navigate      ↩  Select" : @"esc  Back";
+    [self updateHint];
+}
+
+- (Entry *)selectedEntry {
+    NSInteger row = self.table.selectedRow;
+    return row >= 0 && (NSUInteger)row < self.rows.count ? self.rows[row] : nil;
+}
+
+- (void)tableViewSelectionDidChange:(NSNotification *)notification { [self updateHint]; }
+
+- (void)updateHint {
+    if (!self.cup.hidden) self.hint.stringValue = @"⇥  Next field      ↩  Select";
+    else if (self.selectedEntry.url) self.hint.stringValue = @"⌘ K  Actions      ↩  Open";
+    else self.hint.stringValue = self.rows.count ? @"↑ ↓  Navigate      ↩  Select" : @"esc  Back";
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView { return self.rows.count; }
@@ -692,17 +733,68 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     return cell;
 }
 
-- (void)choose {
+- (NSMenu *)actionsForRow:(NSInteger)row {
+    if (row < 0 || (NSUInteger)row >= self.rows.count) return nil;
+    Entry *app = self.rows[row];
+    if (!app.url) return nil;
+    NSMenu *menu = [self.config menuForURL:app.url];
+    NSMenuItem *open = [menu insertItemWithTitle:@"Open" action:@selector(openFromMenu:) keyEquivalent:@"" atIndex:0];
+    open.target = self;
+    open.representedObject = app;
+    NSMenuItem *reveal = [menu insertItemWithTitle:@"Show in Finder" action:@selector(revealFromMenu:) keyEquivalent:@"\r" atIndex:1];
+    reveal.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    reveal.target = self;
+    reveal.representedObject = app;
+    [menu insertItem:NSMenuItem.separatorItem atIndex:2];
+    return menu;
+}
+
+- (BOOL)handleShortcut:(NSEvent *)event {
+    NSEventModifierFlags mask = NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                               NSEventModifierFlagOption | NSEventModifierFlagShift;
+    if ((event.modifierFlags & mask) != NSEventModifierFlagCommand) return NO;
+    Entry *app = self.selectedEntry;
+    if (!app.url) return NO;
+    if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) {
+        [self revealApplication:app];
+        return YES;
+    }
+    if (![event.charactersIgnoringModifiers.lowercaseString isEqual:@"k"]) return NO;
     NSInteger row = self.table.selectedRow;
-    if (row < 0 || (NSUInteger)row >= self.rows.count) { NSBeep(); return; }
-    Entry *e = self.rows[row];
+    [self.table scrollRowToVisible:row];
+    NSRect rect = [self.table rectOfRow:row];
+    NSMenu *menu = self.table.contextMenu(row);
+    [menu popUpMenuPositioningItem:menu.itemArray.firstObject
+                       atLocation:NSMakePoint(44, NSMidY(rect)) inView:self.table];
+    return YES;
+}
+
+- (void)revealFromMenu:(NSMenuItem *)sender { [self revealApplication:sender.representedObject]; }
+
+- (void)revealApplication:(Entry *)app {
+    [self.panel orderOut:nil];
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[app.url]];
+}
+
+- (void)openFromMenu:(NSMenuItem *)sender { [self openApplication:sender.representedObject]; }
+
+- (void)openApplication:(Entry *)app {
+    [self.panel orderOut:nil];
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:app.url configuration:[NSWorkspaceOpenConfiguration configuration]
+        completionHandler:^(NSRunningApplication *running, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (error) alert(@"Couldn’t open app", error.localizedDescription);
+                else if (running) [self.index recordLaunch:app.appID];
+            });
+        }];
+}
+
+- (void)choose {
+    Entry *e = self.selectedEntry;
+    if (!e) { NSBeep(); return; }
+    if (e.url) { [self openApplication:e]; return; }
     if (!e.keepOpen) [self.panel orderOut:nil];
-    if (e.url) {
-        [NSWorkspace.sharedWorkspace openApplicationAtURL:e.url configuration:[NSWorkspaceOpenConfiguration configuration]
-            completionHandler:^(__unused NSRunningApplication *app, NSError *error) {
-                if (error) dispatch_async(dispatch_get_main_queue(), ^{ alert(@"Couldn’t open app", error.localizedDescription); });
-            }];
-    } else e.action();
+    e.action();
 }
 
 - (void)controlTextDidChange:(NSNotification *)notification { [self refresh]; }

@@ -46,10 +46,18 @@ This builds, signs locally, and opens `build/Bloodcast.app`. Press <kbd>⌘ Spac
 | --- | --- |
 | `term` | Search for Terminal by name. Initials work too. |
 | `1` | Find apps like 1Password. A number alone stays an app search. |
+| <kbd>⌘ K</kbd> | Open the selected app’s actions, including aliases and visibility. |
+| <kbd>⌘ Return</kbd> | Reveal the selected app in Finder. |
 | `(85 + 15) * 20%` | See `20` and press Return to copy it. |
 | `caf 45m` | Keep the display awake for 45 minutes. |
 | <kbd>⌘ Y</kbd> | Search copied text and images while the launcher is open. |
 | <kbd>⌘ ,</kbd> | Open Settings from the launcher. |
+
+### Find an app
+
+Bloodcast watches your Applications folders for installs, renames, and removals. If an app is missing, run **Refresh Applications**.
+
+Exact aliases come first, then exact app names. For partial matches, apps you open frequently or recently through Bloodcast get a small boost. Each launch loses half its weight every week. Bloodcast saves a score and timestamp per app locally on this Mac. It never saves your searches.
 
 ### Keep your Mac awake
 
@@ -104,6 +112,8 @@ Bloodcast creates **`~/.config/bloodcast/config.json`** on first launch. If the 
 
 You can symlink the file into your dotfiles repository. Bloodcast preserves the link when saving and rereads the file when you open the launcher or Settings. Syncing `clipboardHistoryEnabled: true` enables local capture on each Mac. The file never contains your clips.
 
+**Launch at login** is off by default. To start quietly in the menu bar, turn it on in **Settings → General** and turn off **Show launcher when Bloodcast starts**. Both switches sync through the config file. If macOS requires approval on a Mac, choose **Check Login Items** there.
+
 <details>
 <summary>Example config with app aliases and a hidden app</summary>
 
@@ -114,6 +124,7 @@ You can symlink the file into your dotfiles repository. Bloodcast preserves the 
   "centerThirdShortcut": "ctrl+cmd+down",
   "lastThirdShortcut": "ctrl+cmd+right",
   "maximizeShortcut": "ctrl+cmd+space",
+  "launchAtLogin": false,
   "showLauncherOnStartup": true,
   "clipboardHistoryEnabled": false,
   "apps": {
@@ -133,9 +144,9 @@ Use the app's bundle identifier as its key, or the app filename if there's no id
 [Blood](https://github.com/anomalyco/blood) handles [search ranking, timers and window placement](main.blood) and the [arithmetic parser](calculator.blood). [Objective-C](mac.m) connects the launcher to AppKit and macOS services.
 
 ```sh
-make test            # Blood tests, type checks, lint, config tests and native diagnostics
+make test            # Blood tests, checks, lint, config, login items, indexing and ranking
 make test-clipboard  # Image and text round trips on a private macOS pasteboard
 make app             # Build the app without launching it
 ```
 
-Quit the running copy before rebuilding. If you install a new app while Bloodcast is open, run **Refresh Applications** to update the index.
+Quit the running copy before rebuilding. Bloodcast uses ad hoc signing (`codesign --sign -`) and verifies the resulting app locally. No developer certificate is required.

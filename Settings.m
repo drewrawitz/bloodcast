@@ -1,4 +1,5 @@
 #import "Settings.h"
+#import "LoginItem.h"
 #import "ApplicationsView.h"
 #import <Carbon/Carbon.h>
 
@@ -14,7 +15,9 @@
 @property NSSwitch *history;
 @property id monitor;
 @property AppConfig *config;
-@property NSSwitch *startup;
+@property NSSwitch *startup, *login;
+@property NSButton *approval;
+@property NSNumber *lastLoginPreference;
 @end
 
 @implementation Settings {
@@ -69,6 +72,14 @@
 }
 
 - (void)reload {
+    // Apply synced preferences only when they change, never on every keystroke.
+    BOOL login = self.config.launchAtLogin;
+    if (![self.lastLoginPreference isEqual:@(login)] && NSBundle.mainBundle.bundleIdentifier) {
+        self.lastLoginPreference = @(login);
+        NSError *error = nil;
+        if (!setLoginItem(SMAppService.mainAppService, login, &error))
+            NSLog(@"Couldn’t update login item: %@", error.localizedDescription);
+    }
     for (ShortcutAction action = 0; action < ShortcutCount; action++)
         [self bind:[self.config shortcutFor:action] action:action save:NO];
     if (self.window && !self.recording) [self update];
@@ -92,6 +103,7 @@
         button.toolTip = available ? nil : [NSString stringWithFormat:@"Unavailable. Current binding: %@", [self shortcutLabel:action]];
         if (!available) [self warning:@"An orange shortcut is unavailable on this Mac. Choose a different combination."];
     }
+    if (self.window.keyWindow) [self updateLogin];
     self.startup.state = self.config.showLauncherOnStartup;
     self.history.state = self.historyEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
 }
@@ -148,6 +160,33 @@
 
 - (void)toggleRecordingHistory { self.toggleHistory(); [self update]; }
 
+- (void)windowDidBecomeKey:(NSNotification *)notification { [self updateLogin]; }
+
+- (void)updateLogin {
+    SMAppServiceStatus status = SMAppService.mainAppService.status;
+    self.login.state = self.config.launchAtLogin;
+    self.approval.hidden = (status == SMAppServiceStatusEnabled) == self.config.launchAtLogin &&
+                           status != SMAppServiceStatusRequiresApproval;
+}
+
+- (void)openLoginItems { [SMAppService openSystemSettingsLoginItems]; }
+
+- (void)toggleLogin:(NSSwitch *)sender {
+    BOOL enabled = sender.state == NSControlStateValueOn;
+    SMAppService *service = SMAppService.mainAppService;
+    BOOL registered = loginItemRegistered(service);
+    NSError *error = nil;
+    if (setLoginItem(service, enabled, &error)) {
+        if ([self.config saveLaunchAtLogin:enabled error:&error]) {
+            self.lastLoginPreference = @(enabled);
+        } else {
+            setLoginItem(service, registered, NULL);
+        }
+    }
+    [self updateLogin];
+    if (error) [self report:error];
+}
+
 - (void)toggleStartup:(NSSwitch *)sender {
     NSError *error = nil;
     if (![self.config saveShowLauncherOnStartup:sender.state == NSControlStateValueOn error:&error]) {
@@ -156,11 +195,12 @@
     }
 }
 
-
+- (void)applicationsDidChange {
+    if (self.window.visible && !self.pages[1].hidden) [self.applications reloadWithURLs:self.appURLs()];
+}
 
 - (void)rescan:(NSButton *)sender {
     self.refreshApps();
-    [self.applications reloadWithURLs:self.appURLs()];
     sender.title = @"Refreshed";
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         sender.title = @"Refresh";
@@ -203,17 +243,23 @@ static void divider(NSView *parent, CGFloat y) {
 }
 
 - (void)buildGeneral:(NSView *)page {
-    NSView *general = group(page, @"Launcher", 325, 98);
+    NSView *general = group(page, @"Launcher", 276, 147);
+    self.login = option(general, @"Launch at login", 111, self, @selector(toggleLogin:));
+    self.approval = [NSButton buttonWithTitle:@"Check Login Items…" target:self action:@selector(openLoginItems)];
+    self.approval.frame = NSMakeRect(252, 106, 183, 33);
+    self.approval.hidden = YES;
+    [general addSubview:self.approval];
+    divider(general, 98);
     self.startup = option(general, @"Show launcher when Bloodcast starts", 62, self, @selector(toggleStartup:));
     divider(general, 49);
     text(general, @"Application index", 15, 15, 14, NO);
     NSButton *rescan = [NSButton buttonWithTitle:@"Refresh" target:self action:@selector(rescan:)];
     rescan.frame = NSMakeRect(383, 7, 110, 33);
     [general addSubview:rescan];
-    NSView *clipboard = group(page, @"Clipboard", 201, 76);
+    NSView *clipboard = group(page, @"Clipboard", 152, 76);
     self.history = option(clipboard, @"Enable clipboard history", 40, self, @selector(toggleRecordingHistory));
     text(clipboard, @"Clips clear on quit. Bloodcast remembers this setting.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
-    NSView *config = group(page, @"Configuration", 77, 76);
+    NSView *config = group(page, @"Configuration", 28, 76);
     text(config, @"config.json", 15, 42, 14, YES);
     text(config, @"Settings, shortcuts and application aliases", 15, 16, 13, NO).textColor = NSColor.secondaryLabelColor;
     NSButton *reveal = [NSButton buttonWithTitle:@"Show in Finder" target:self.config action:@selector(reveal:)];

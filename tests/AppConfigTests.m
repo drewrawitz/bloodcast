@@ -26,6 +26,9 @@ int main(void) {
         NSCAssert([store importPreferences:legacy error:&error], @"%@", error);
         NSCAssert([[store shortcutFor:ShowLauncher].name isEqual:@"ctrl+opt+a"] && !store.showLauncherOnStartup, @"legacy import");
         NSCAssert(![legacy objectForKey:@"StartHidden"] && ![legacy objectForKey:@"LauncherShortcut"], @"legacy cleanup");
+        NSCAssert(!store.launchAtLogin, @"login must be opt-in");
+        NSCAssert([store saveLaunchAtLogin:YES error:&error], @"%@", error);
+        NSCAssert(!store.showLauncherOnStartup, @"login must not force opening the panel");
         Shortcut *custom = [Shortcut parse:@"cmd+shift+7"];
         NSCAssert([custom.label isEqual:@"⇧⌘ 7"], @"modifier order");
         NSCAssert([store saveShortcut:custom forAction:ShowLauncher error:&error], @"%@", error);
@@ -41,6 +44,7 @@ int main(void) {
             NSCAssert(![Shortcut parse:name], @"invalid shortcut %@", name);
         NSCAssert([store saveValue:aliases key:@"aliases" identifier:mail error:&error], @"%@", error);
         AppConfig *reopened = [[AppConfig alloc] initWithFile:config];
+        NSCAssert(reopened.launchAtLogin, @"login preference lost");
         NSCAssert(reopened.showLauncherOnStartup && [[reopened shortcutFor:ShowLauncher].name isEqual:@"shift+cmd+7"],
                   @"synced values must win and survive unrelated edits");
         NSCAssert([[reopened shortcutFor:CenterThird].name isEqual:@"opt+up"], @"window shortcut lost");
@@ -69,7 +73,7 @@ int main(void) {
         NSMutableDictionary *expected = edited.mutableCopy;
         expected[@"clipboardHistoryEnabled"] = @NO;
         NSCAssert([actual isEqual:expected], @"unrelated edits lost");
-        for (NSString *invalid in @[@"{", @"{\"launcherShortcut\":\"shift+space\"}", @"{\"showLauncherOnStartup\":1}", @"{\"clipboardHistoryEnabled\":1}", @"{\"clipboardHistoryEnabled\":\"true\"}", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
+        for (NSString *invalid in @[@"{", @"{\"launchAtLogin\":1}", @"{\"launcherShortcut\":\"shift+space\"}", @"{\"showLauncherOnStartup\":1}", @"{\"clipboardHistoryEnabled\":1}", @"{\"clipboardHistoryEnabled\":\"true\"}", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
             NSCAssert([invalid writeToURL:config atomically:YES encoding:NSUTF8StringEncoding error:&error], @"%@", error);
             NSCAssert(![store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"invalid config was overwritten");
             NSCAssert([[store aliasesFor:mail] isEqual:aliases], @"last good config unavailable");

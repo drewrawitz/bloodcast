@@ -5,6 +5,7 @@
 @interface Settings : NSObject <NSWindowDelegate>
 - (instancetype)initWithConfig:(AppConfig *)config;
 - (void)reload;
+- (void)applicationsDidChange;
 @property(readonly) NSString *shortcut;
 - (NSString *)shortcutLabel:(NSUInteger)action;
 - (void)pressedWhileRecording:(NSUInteger)action;

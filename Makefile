@@ -10,6 +10,7 @@ app: build/Bloodcast.icns
 	cp bloodcast $(APP)/Contents/MacOS/Bloodcast.new
 	mv -f $(APP)/Contents/MacOS/Bloodcast.new $(APP)/Contents/MacOS/Bloodcast
 	codesign --force --sign - $(APP)
+	codesign --verify --strict $(APP)
 
 run: app
 	open $(APP)
@@ -18,10 +19,14 @@ test:
 	blood test
 	blood check
 	blood lint
-	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Settings.m ApplicationsView.m Shortcut.m AppConfig.m Clipboard.m Toast.m
+	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Settings.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
 	mkdir -p build
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit Shortcut.m AppConfig.m tests/AppConfigTests.m -o build/AppConfigTests
 	build/AppConfigTests
+	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework ServiceManagement tests/LoginItemTests.m -o build/LoginItemTests
+	build/LoginItemTests
+	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation AppIndex.m tests/AppIndexTests.m -o build/AppIndexTests
+	build/AppIndexTests
 
 test-clipboard:
 	mkdir -p build
