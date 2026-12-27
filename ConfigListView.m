@@ -1,9 +1,10 @@
-#import "SnippetsView.h"
+#import "ConfigListView.h"
 #import "AppConfig.h"
 #import "Snippets.h"
 
-@interface SnippetsView () <NSTableViewDataSource, NSTableViewDelegate>
+@interface ConfigListView () <NSTableViewDataSource, NSTableViewDelegate>
 @property AppConfig *config;
+@property BOOL quicklinks;
 @property Snippets *expander;
 @property NSArray<NSString *> *keys;
 @property NSDictionary *entries;
@@ -13,7 +14,7 @@
 @property NSButton *edit, *remove;
 @end
 
-@implementation SnippetsView
+@implementation ConfigListView
 
 static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
     NSTextField *field = [NSTextField labelWithString:title];
@@ -30,7 +31,19 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
     return button;
 }
 
-- (instancetype)initWithFrame:(NSRect)frame config:(AppConfig *)config expander:(Snippets *)expander {
+- (instancetype)initWithFrame:(NSRect)frame quicklinks:(AppConfig *)config {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    _config = config;
+    _quicklinks = YES;
+    label(self, @"Type an alias in the launcher and press Return to open its URL.",
+          NSMakeRect(2, 394, 504, 21)).font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
+    label(self, @"Use {query} in a URL to insert the text after the alias.",
+          NSMakeRect(2, 371, 504, 20)).textColor = NSColor.secondaryLabelColor;
+    [self buildList];
+    return self;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame config:(AppConfig *)config snippetExpander:(Snippets *)expander {
     if (!(self = [super initWithFrame:frame])) return nil;
     _config = config;
     _expander = expander;
@@ -42,6 +55,11 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
     _toggle.action = @selector(toggleExpansion);
     [self addSubview:_toggle];
     _status = label(self, @"", NSMakeRect(2, 371, 450, 20));
+    [self buildList];
+    return self;
+}
+
+- (void)buildList {
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 44, 508, 312)];
     scroll.wantsLayer = YES;
     scroll.layer.cornerRadius = 11;
@@ -55,7 +73,7 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
     _table.backgroundColor = [NSColor colorWithWhite:1 alpha:0.055];
     _table.rowHeight = 52;
     _table.intercellSpacing = NSZeroSize;
-    NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"snippet"];
+    NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"entry"];
     column.width = 508;
     [_table addTableColumn:column];
     _table.dataSource = self;
@@ -64,25 +82,27 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
     _table.doubleAction = @selector(editSelected);
     scroll.documentView = _table;
     [self addSubview:scroll];
-    _empty = label(self, @"Click Add to create your first snippet.", NSMakeRect(0, 190, 508, 20));
+    _empty = label(self, self.quicklinks ? @"Click Add to create your first quicklink." : @"Click Add to create your first snippet.",
+                    NSMakeRect(0, 190, 508, 20));
     _empty.alignment = NSTextAlignmentCenter;
     _empty.textColor = NSColor.secondaryLabelColor;
-    [self button:@"Add…" x:0 action:@selector(addSnippet)];
+    [self button:@"Add…" x:0 action:@selector(addEntry)];
     _edit = [self button:@"Edit…" x:96 action:@selector(editSelected)];
     _remove = [self button:@"Delete…" x:416 action:@selector(deleteSelected)];
     [self reload];
-    return self;
 }
 
 - (void)reload {
-    self.entries = self.config.snippets;
+    self.entries = self.quicklinks ? self.config.quicklinks : self.config.snippets;
     self.keys = [self.entries.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
     self.empty.hidden = self.keys.count > 0;
-    self.toggle.state = self.config.snippetsEnabled;
-    BOOL blocked = self.toggle.state && self.keys.count && !self.expander.active;
-    self.status.textColor = blocked ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
-    self.status.stringValue = blocked ? @"Allow Accessibility in System Settings, then reopen Settings."
-                                     : @"Type a trigger in another app to insert its replacement.";
+    if (!self.quicklinks) {
+        self.toggle.state = self.config.snippetsEnabled;
+        BOOL blocked = self.toggle.state && self.keys.count && !self.expander.active;
+        self.status.textColor = blocked ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
+        self.status.stringValue = blocked ? @"Allow Accessibility in System Settings, then reopen Settings."
+                                         : @"Type a trigger in another app to insert its replacement.";
+    }
     [self.table deselectAll:nil];
     [self.table reloadData];
     self.edit.enabled = self.remove.enabled = NO;
@@ -93,7 +113,7 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
         [[NSAlert alertWithError:error] beginSheetModalForWindow:self.window completionHandler:nil];
         return;
     }
-    self.expander.entries = self.config.snippetsEnabled ? self.config.snippets : nil;
+    if (!self.quicklinks) self.expander.entries = self.config.snippetsEnabled ? self.config.snippets : nil;
     [self reload];
 }
 
@@ -108,7 +128,7 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     NSString *key = self.keys[row];
     NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 508, 52)];
-    BOOL local = [self.config isPrivateSnippet:key];
+    BOOL local = !self.quicklinks && [self.config isPrivateSnippet:key];
     label(cell, key, NSMakeRect(14, 26, local ? 400 : 476, 19)).font =
         [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightMedium];
     if (local) label(cell, @"Private", NSMakeRect(444, 26, 58, 19)).textColor = NSColor.secondaryLabelColor;
@@ -124,7 +144,7 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
 - (void)deleteSelected {
     if (self.table.selectedRow < 0) return;
     NSString *key = self.keys[self.table.selectedRow];
-    BOOL local = [self.config isPrivateSnippet:key];
+    BOOL local = !self.quicklinks && [self.config isPrivateSnippet:key];
     NSAlert *alert = [NSAlert new];
     alert.messageText = [NSString stringWithFormat:@"Delete “%@”?", key];
     [alert addButtonWithTitle:@"Cancel"];
@@ -132,12 +152,13 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
         if (result != NSAlertSecondButtonReturn) return;
         NSError *error = nil;
-        [self.config saveSnippet:key replacement:nil private:local replacing:key error:&error];
+        if (self.quicklinks) [self.config saveQuicklink:key template:nil replacing:key error:&error];
+        else [self.config saveSnippet:key replacement:nil private:local replacing:key error:&error];
         [self finish:error];
     }];
 }
 
-- (BOOL)selectTrigger:(NSString *)trigger {
+- (BOOL)selectKey:(NSString *)trigger {
     NSUInteger row = [self.keys indexOfObject:trigger];
     if (row == NSNotFound) return NO;
     [self.table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
@@ -146,16 +167,20 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
 }
 
 - (void)editSnippet:(NSString *)trigger {
-    if (![self selectTrigger:trigger]) { NSBeep(); return; }
+    if (![self selectKey:trigger]) { NSBeep(); return; }
     [self editKey:trigger];
 }
 
-- (void)addSnippet { [self editKey:nil]; }
+- (void)addEntry { [self editKey:nil]; }
 - (void)editSelected {
     if (self.table.selectedRow >= 0) [self editKey:self.keys[self.table.selectedRow]];
 }
 
 - (void)editKey:(NSString *)old {
+    if (self.quicklinks) {
+        [self editQuicklink:old];
+        return;
+    }
     NSAlert *alert = [NSAlert new];
     alert.messageText = old ? @"Edit Snippet" : @"New Snippet";
     [alert addButtonWithTitle:@"Save"];
@@ -204,7 +229,49 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
             return;
         }
         [self finish:nil];
-        [self selectTrigger:trigger.stringValue];
+        [self selectKey:trigger.stringValue];
+    }];
+}
+
+- (void)editQuicklink:(NSString *)old {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = old ? @"Edit Quicklink" : @"New Quicklink";
+    [alert addButtonWithTitle:@"Save"];
+    [alert addButtonWithTitle:@"Cancel"];
+    NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 158)];
+    label(form, @"Aliases (comma-separated)", NSMakeRect(0, 136, 400, 20));
+    NSTextField *alias = [NSTextField textFieldWithString:old ?: @""];
+    alias.placeholderString = @"gh, github";
+    alias.frame = NSMakeRect(0, 106, 400, 26);
+    [alias setAccessibilityLabel:@"Aliases"];
+    [form addSubview:alias];
+    label(form, @"URL", NSMakeRect(0, 74, 400, 20));
+    NSTextField *url = [NSTextField textFieldWithString:old ? self.entries[old] : @""];
+    url.placeholderString = @"https://github.com/{query}";
+    url.frame = NSMakeRect(0, 44, 400, 26);
+    [url setAccessibilityLabel:@"URL"];
+    [form addSubview:url];
+    label(form, @"Leave out {query} to always open the same page.",
+          NSMakeRect(0, 14, 400, 20)).textColor = NSColor.secondaryLabelColor;
+    alert.accessoryView = form;
+    alert.window.initialFirstResponder = alias;
+    [self presentQuicklink:alert alias:alias url:url old:old];
+}
+
+- (void)presentQuicklink:(NSAlert *)alert alias:(NSTextField *)alias url:(NSTextField *)url old:(NSString *)old {
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result != NSAlertFirstButtonReturn) return;
+        NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+        NSString *key = [alias.stringValue stringByTrimmingCharactersInSet:space];
+        NSString *link = [url.stringValue stringByTrimmingCharactersInSet:space];
+        NSError *error = nil;
+        if (![self.config saveQuicklink:key template:link replacing:old error:&error]) {
+            alert.informativeText = error.localizedDescription;
+            [self presentQuicklink:alert alias:alias url:url old:old];
+            return;
+        }
+        [self reload];
+        [self selectKey:[self.entries allKeysForObject:link].firstObject];
     }];
 }
 @end

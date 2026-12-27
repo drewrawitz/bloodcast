@@ -5,6 +5,10 @@
 @property(copy) void (^changed)(NSString *message);
 + (NSString *)identifierForURL:(NSURL *)url;
 - (void)reload;
++ (NSArray<NSString *> *)parseAliases:(NSString *)input;
+@property(readonly) NSDictionary<NSString *, NSString *> *quicklinks;
+- (NSURL *)quicklinkForInput:(NSString *)input;
+- (BOOL)saveQuicklink:(NSString *)alias template:(NSString *)link replacing:(NSString *)old error:(NSError **)error;
 @property(readonly) BOOL snippetsEnabled;
 @property(readonly) NSDictionary<NSString *, NSString *> *snippets;
 - (BOOL)isPrivateSnippet:(NSString *)trigger;

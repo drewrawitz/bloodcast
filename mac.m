@@ -618,12 +618,20 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     snippets.keepOpen = YES;
     [items addObject:snippets];
     [self addCaffeinateCommands:items];
-    [items addObject:entry(@"Settings", @"⌘ ,", @"gearshape", ^{ [owner showSettings]; })];
+    Entry *settings = entry(@"Settings", @"⌘ ,", @"gearshape", ^{ [owner showSettings]; });
+    settings.keepOpen = YES; // showSettings dismisses the panel for all entry points.
+    [items addObject:settings];
     NSArray *symbols = @[@"rectangle.lefthalf.inset.filled", @"rectangle.center.inset.filled",
                          @"rectangle.righthalf.inset.filled", @"arrow.up.left.and.arrow.down.right"];
     for (NSUInteger i = 0; i < symbols.count; i++)
         [items addObject:entry([Shortcut titleFor:i + FirstThird], [self.settings shortcutLabel:i + FirstThird], symbols[i], ^{ placeWindow(owner.target, i); })];
     if (!self.search.stringValue.length) return items;
+    Entry *quicklinks = entry(@"Quicklinks", @"Open Settings", @"link", ^{
+        [owner showSettings];
+        [owner.settings selectQuicklinks];
+    });
+    quicklinks.keepOpen = YES;
+    [items addObject:quicklinks];
     if (self.poll) {
         [items addObject:entry(@"Clear Clipboard History", @"Forget all entries", @"trash", ^{
             if ([owner.history clear]) showToast(@"Clipboard history cleared");
@@ -672,6 +680,38 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self addCaffeinateCommands:results];
 }
 
+static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
+    NSString *title = [url.absoluteString substringFromIndex:url.scheme.length + 3];
+    NSString *detail = alias ? [@"Quicklink · " stringByAppendingString:alias] : @"Quicklink";
+    return entry(title.stringByRemovingPercentEncoding ?: title, detail, @"link", ^{
+        if (![NSWorkspace.sharedWorkspace openURL:url]) showToast(@"Couldn’t open quicklink");
+    });
+}
+
+// Only complete a single alias. Once arguments follow, require the exact alias.
+- (void)addQuicklinkMatches:(NSMutableArray<Entry *> *)results query:(NSString *)query excluding:(NSURL *)exact {
+    if (!query.length || [query rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) return;
+    const char *q = query.UTF8String;
+    for (NSString *group in [self.config.quicklinks.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *best = nil;
+        uint64_t score = 0;
+        for (NSString *alias in [AppConfig parseAliases:group]) {
+            NSString *name = fold(alias);
+            const char *bytes = name.UTF8String;
+            uint64_t rank = bc_rank(bytes, strlen(bytes), q, strlen(q));
+            // Prefer user-defined prefixes over app prefixes, including the 40-point usage boost.
+            if ([name hasPrefix:query]) rank += 41;
+            if (rank > score) { best = alias; score = rank; }
+        }
+        if (!best) continue;
+        NSURL *url = [self.config quicklinkForInput:best];
+        if (!url || [url isEqual:exact]) continue;
+        Entry *match = quicklinkEntry(url, best);
+        match.score = score;
+        [results addObject:match];
+    }
+}
+
 - (void)refresh {
     [self closePreview];
     __weak Launcher *owner = self;
@@ -684,7 +724,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
             [owner updateCountdown];
         }];
     }
-    BOOL timed = self.page == LauncherHome && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
+    NSURL *quicklink = self.page == LauncherHome ? [self.config quicklinkForInput:self.search.stringValue] : nil;
+    BOOL timed = !quicklink && self.page == LauncherHome && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
     self.cup.hidden = !timed;
     self.search.frame = NSMakeRect(58, 397, timed ? 234 : 580, 32);
     for (NSTextField *field in self.units) field.hidden = !timed;
@@ -727,7 +768,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         }
         self.empty.stringValue = self.history.items.count ? @"No matching clips" : @"Newly copied text and images will appear here";
     } else {
-        self.search.placeholderString = @"Search apps, commands, or calculate";
+        self.search.placeholderString = @"Search apps, commands, quicklinks, or calculate";
         if (!self.timer) self.footer.stringValue = self.status.button.toolTip ?: @"Bloodcast";
         self.empty.stringValue = @"No matching apps or commands";
         const char *q = query.UTF8String;
@@ -747,6 +788,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
             }
             if (e.score) [results addObject:e];
         }
+        [self addQuicklinkMatches:results query:query excluding:quicklink];
         if (length) [results sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(Entry *a, Entry *b) {
             return [@(b.score) compare:@(a.score)];
         }];
@@ -773,6 +815,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
             break;
         }
     }
+    if (quicklink) [results insertObject:quicklinkEntry(quicklink, nil) atIndex:0];
     if (timed) {
         [results removeAllObjects];
         [self addTimerResults:results];
@@ -901,6 +944,10 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         return YES;
     }
     if (modifiers != NSEventModifierFlagCommand) return NO;
+    if ([event.charactersIgnoringModifiers isEqual:@","]) {
+        if (!event.isARepeat) [self showSettings];
+        return YES;
+    }
     if (clip && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"c"]) {
         [self useClip:clip paste:NO];
         return YES;

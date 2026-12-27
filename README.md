@@ -142,6 +142,24 @@ Clips survive restarts. **Edit** updates the text in history and leaves the syst
 
 Window commands need **System Settings → Privacy & Security → Accessibility** access. Grant it to Bloodcast and retry the command. If you rebuild often, [local signing](#local-signing) can preserve that grant. Some apps enforce minimum window sizes.
 
+### Open quicklinks
+
+Type an alias in the launcher and press Return to open it in your default browser. An exact alias takes the first result. For example, `gh` opens GitHub, `gh Owner/Repo` opens that repository, `g C++ tips` searches Google, and both `hn` and `news` open Hacker News.
+
+Type `quicklinks` and press Return to open **Settings → Quicklinks**. Separate aliases with commas, like `g, google`. Each alias is one word and matches regardless of case. Typing `new` suggests `news` ahead of the News app. Use the full alias before a query. Enter a fixed HTTP or HTTPS URL, or put `{query}` in the path or search parameters to insert the text following the alias. Bloodcast encodes that text and preserves slashes in paths. Entries with identical URLs are grouped into one editable row.
+
+Bloodcast adds these defaults when the shared `config.json` has no `quicklinks` key. An empty object keeps the list empty.
+
+```json
+{
+  "quicklinks": {
+    "g": "https://www.google.com/search?q={query}",
+    "gh": "https://github.com/{query}",
+    "hn, news": "https://news.ycombinator.com"
+  }
+}
+```
+
 ### Browse and expand snippets
 
 Type `snippets` in the launcher and press Return to open **Bloodcast Snippets**. Search by trigger or replacement, use ↑ and ↓ to select a snippet, then press Return to copy its full text. Press ⌘ K or right-click a snippet to copy it, paste it into the previous app, or edit it in Settings. Esc goes back. This works even when automatic expansion is off. A lock marks private snippets, which Bloodcast skips in clipboard history.

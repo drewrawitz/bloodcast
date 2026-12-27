@@ -2,8 +2,11 @@
 
 @interface AppConfig ()
 @property NSURL *file;
-@property NSDictionary *document, *localDocument;
+@property(nonatomic) NSDictionary *document;
+@property NSDictionary *localDocument;
 @property NSURL *localFile;
+@property NSDictionary<NSString *, NSString *> *linksByAlias;
+@property(readwrite) NSDictionary<NSString *, NSString *> *quicklinks;
 @end
 
 @implementation AppConfig
@@ -94,10 +97,105 @@
     return all;
 }
 
-static BOOL invalidSnippet(NSError **error, NSString *message) {
+static BOOL invalidEntry(NSError **error, NSString *message) {
     *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError
                             userInfo:@{NSLocalizedDescriptionKey: message}];
     return NO;
+}
+
+static NSString *const queryToken = @"{query}";
+
+static BOOL validateQuicklinks(NSDictionary *links, NSError **error) {
+    if (links && ![links isKindOfClass:NSDictionary.class])
+        return invalidEntry(error, @"Quicklinks must be a dictionary of aliases and URLs.");
+    NSMutableSet *aliases = [NSMutableSet set];
+    for (NSString *key in links) {
+        NSArray *names = [AppConfig parseAliases:key];
+        if (!names.count) return invalidEntry(error, @"Enter at least one alias.");
+        for (NSString *alias in names) {
+            if ([alias rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length)
+                return invalidEntry(error, @"Separate aliases with commas. Each alias must be one word.");
+            if ([aliases containsObject:alias.lowercaseString])
+                return invalidEntry(error, [NSString stringWithFormat:@"“%@” is already in use.", alias]);
+            [aliases addObject:alias.lowercaseString];
+        }
+        NSString *link = links[key];
+        if (![link isKindOfClass:NSString.class])
+            return invalidEntry(error, @"Enter a URL for each quicklink.");
+        NSString *sample = [link stringByReplacingOccurrencesOfString:queryToken withString:@"example"];
+        NSURL *url = [NSURL URLWithString:sample];
+        if (![@[@"http", @"https"] containsObject:url.scheme.lowercaseString] || !url.host.length ||
+            url.user || url.password || [sample rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length)
+            return invalidEntry(error, @"Enter a full http:// or https:// URL without spaces.");
+        if ([sample containsString:@"{"] || [sample containsString:@"}"])
+            return invalidEntry(error, @"Use {query} for the text after the alias.");
+        if ([link containsString:queryToken]) {
+            NSString *prefix = [link componentsSeparatedByString:queryToken].firstObject;
+            NSURL *base = [NSURL URLWithString:prefix];
+            if (![base.host isEqual:url.host] || (!base.path.length && !base.query && !base.fragment))
+                return invalidEntry(error, @"Place {query} after the hostname in the URL.");
+        }
+    }
+    return YES;
+}
+
+// Older configs stored one row per alias. Only combine identical URL templates.
+static NSDictionary *groupQuicklinks(NSDictionary *links) {
+    NSMutableDictionary<NSString *, NSMutableArray *> *groups = [NSMutableDictionary dictionary];
+    for (NSString *key in [links.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *link = links[key];
+        if (!groups[link]) groups[link] = [NSMutableArray array];
+        [groups[link] addObjectsFromArray:[AppConfig parseAliases:key]];
+    }
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSString *link in groups) result[[groups[link] componentsJoinedByString:@", "]] = link;
+    return result;
+}
+
+- (void)setDocument:(NSDictionary *)document {
+    _document = document;
+    self.quicklinks = groupQuicklinks(document[@"quicklinks"]);
+    NSMutableDictionary *lookup = [NSMutableDictionary dictionary];
+    for (NSString *key in self.quicklinks)
+        for (NSString *alias in [AppConfig parseAliases:key]) lookup[alias.lowercaseString] = self.quicklinks[key];
+    self.linksByAlias = lookup;
+}
+
+- (NSURL *)quicklinkForInput:(NSString *)input {
+    NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSString *text = [input stringByTrimmingCharactersInSet:space];
+    if (!text.length) return nil;
+    NSUInteger end = [text rangeOfCharacterFromSet:space].location;
+    if (end == NSNotFound) end = text.length;
+    NSString *alias = [text substringToIndex:end].lowercaseString;
+    NSString *link = self.linksByAlias[alias];
+    if (!link) return nil;
+    NSString *query = [[text substringFromIndex:end] stringByTrimmingCharactersInSet:space];
+    if (![link containsString:queryToken]) return query.length ? nil : [NSURL URLWithString:link];
+    NSArray<NSString *> *parts = [link componentsSeparatedByString:queryToken];
+    NSMutableString *result = parts.firstObject.mutableCopy;
+    // Keep repository paths intact, but never let input introduce URL parameters or fragments.
+    NSMutableCharacterSet *allowed = [NSCharacterSet.alphanumericCharacterSet mutableCopy];
+    [allowed addCharactersInString:@"-._~/"];
+    for (NSUInteger i = 1; i < parts.count; i++) {
+        if ([result containsString:@"?"] || [result containsString:@"#"]) [allowed removeCharactersInString:@"/"];
+        [result appendString:[query stringByAddingPercentEncodingWithAllowedCharacters:allowed]];
+        [result appendString:parts[i]];
+    }
+    return [NSURL URLWithString:result];
+}
+
+- (BOOL)saveQuicklink:(NSString *)alias template:(NSString *)link replacing:(NSString *)old error:(NSError **)error {
+    if (![self readDocument:error]) return NO;
+    NSMutableDictionary *links = self.quicklinks.mutableCopy;
+    if (old && !links[old]) return invalidEntry(error, @"This quicklink has changed. Reopen Settings and try again.");
+    if (old) [links removeObjectForKey:old];
+    if (links[alias]) return invalidEntry(error, @"That alias is already in use.");
+    links[alias] = link;
+    if (!validateQuicklinks(links, error)) return NO;
+    NSMutableDictionary *json = self.document.mutableCopy;
+    json[@"quicklinks"] = groupQuicklinks(links);
+    return [self writeDocument:json error:error];
 }
 
 static BOOL validateSnippets(NSDictionary *shared, NSDictionary *local, NSError **error) {
@@ -105,19 +203,19 @@ static BOOL validateSnippets(NSDictionary *shared, NSDictionary *local, NSError 
     for (NSDictionary *doc in @[shared, local]) {
         NSDictionary *entries = doc[@"snippets"];
         if (entries && ![entries isKindOfClass:NSDictionary.class])
-            return invalidSnippet(error, @"Snippets must be a dictionary of triggers and replacements.");
+            return invalidEntry(error, @"Snippets must be a dictionary of triggers and replacements.");
         for (NSString *key in entries) {
             if ([key rangeOfString:@"^:[a-zA-Z0-9_-]+\\z" options:NSRegularExpressionSearch].location == NSNotFound)
-                return invalidSnippet(error, @"Start with : followed by letters, numbers, underscores or hyphens.");
+                return invalidEntry(error, @"Start with : followed by letters, numbers, underscores or hyphens.");
             if (![entries[key] isKindOfClass:NSString.class] || ![entries[key] length])
-                return invalidSnippet(error, @"Enter replacement text.");
+                return invalidEntry(error, @"Enter replacement text.");
             [keys addObject:key];
         }
     }
     [keys sortUsingSelector:@selector(compare:)];
     for (NSUInteger i = 1; i < keys.count; i++)
         if ([keys[i] hasPrefix:keys[i - 1]])
-            return invalidSnippet(error, @"Triggers must be unique. One trigger cannot start with another.");
+            return invalidEntry(error, @"Triggers must be unique. One trigger cannot start with another.");
     return YES;
 }
 
@@ -125,11 +223,11 @@ static BOOL validateSnippets(NSDictionary *shared, NSDictionary *local, NSError 
           replacing:(NSString *)old error:(NSError **)error {
     if (![self readDocument:error]) return NO;
     if (old && !(local ? self.localDocument : self.document)[@"snippets"][old])
-        return invalidSnippet(error, @"This snippet has changed. Reopen Settings and try again.");
+        return invalidEntry(error, @"This snippet has changed. Reopen Settings and try again.");
     NSMutableDictionary *doc = (local ? self.localDocument : self.document).mutableCopy;
     NSMutableDictionary *entries = [doc[@"snippets"] mutableCopy] ?: [NSMutableDictionary dictionary];
     if (old) [entries removeObjectForKey:old];
-    if (entries[trigger]) return invalidSnippet(error, @"That trigger is already in use.");
+    if (entries[trigger]) return invalidEntry(error, @"That trigger is already in use.");
     entries[trigger] = text;
     doc[@"snippets"] = entries;
     if (!validateSnippets(local ? self.document : doc, local ? doc : self.localDocument, error)) return NO;
@@ -177,14 +275,14 @@ static NSDictionary *readJSON(NSURL *file, NSError **error) {
     NSDictionary *local = readJSON(self.localFile, error);
     if (!local) return NO;
     if (![local isKindOfClass:NSDictionary.class])
-        return invalidSnippet(error, @"Expected an object in private.json.");
+        return invalidEntry(error, @"Expected an object in private.json.");
     if (!validDocument(json)) {
         *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError userInfo:@{
             NSLocalizedDescriptionKey: @"Check shortcut names (for example cmd+space), the startup and clipboard booleans, and app aliases and visibility."
         }];
         return NO;
     }
-    if (!validateSnippets(json, local, error)) return NO;
+    if (!validateQuicklinks(json[@"quicklinks"], error) || !validateSnippets(json, local, error)) return NO;
     self.localDocument = local;
     self.document = json;
     return YES;
@@ -208,6 +306,11 @@ static NSDictionary *readJSON(NSURL *file, NSError **error) {
         NSString *key = [Shortcut configKeyFor:action];
         if (!json[key]) json[key] = [Shortcut defaultFor:action].name;
     }
+    json[@"quicklinks"] = json[@"quicklinks"] ? self.quicklinks : @{
+        @"g": @"https://www.google.com/search?q={query}",
+        @"gh": @"https://github.com/{query}",
+        @"hn, news": @"https://news.ycombinator.com"
+    };
     if (!json[@"launchAtLogin"]) json[@"launchAtLogin"] = @NO;
     if (!json[@"showLauncherOnStartup"]) json[@"showLauncherOnStartup"] = [defaults boolForKey:@"StartHidden"] ? @NO : @YES;
     if (!json[@"clipboardHistoryEnabled"]) json[@"clipboardHistoryEnabled"] = @NO;

@@ -2,7 +2,6 @@
 #import <Carbon/Carbon.h>
 
 @interface AppConfig (Tests)
-+ (NSArray<NSString *> *)parseAliases:(NSString *)input;
 - (instancetype)initWithFile:(NSURL *)file;
 - (BOOL)saveValue:(id)value key:(NSString *)key identifier:(NSString *)identifier error:(NSError **)error;
 @end
@@ -59,6 +58,33 @@ int main(void) {
         NSCAssert([[reopened shortcutFor:FirstThird].name isEqual:@"ctrl+cmd+left"], @"duplicate overwrote existing value");
         NSCAssert([[reopened aliasesFor:mail] isEqual:aliases], @"aliases did not persist");
 
+        NSCAssert([[store quicklinkForInput:@"gh"].absoluteString isEqual:@"https://github.com/"], @"GitHub root");
+        NSCAssert([[store quicklinkForInput:@" GH  Foo/Bar#1 "].absoluteString isEqual:@"https://github.com/Foo/Bar%231"], @"path encoding");
+        NSCAssert([[store quicklinkForInput:@"g café C++ & 50%/?"].absoluteString
+                   isEqual:@"https://www.google.com/search?q=caf%C3%A9%20C%2B%2B%20%26%2050%25%2F%3F"], @"search encoding");
+        NSCAssert([[store quicklinkForInput:@"hn"] isEqual:[store quicklinkForInput:@"news"]], @"shared destination");
+        NSCAssert(![store quicklinkForInput:@"hn stuff"] && ![store quicklinkForInput:@"github"], @"alias must match exactly");
+        for (NSString *bad in @[@"", @"two words", @"GH", @"news"])
+            NSCAssert(![store saveQuicklink:bad template:@"https://example.org" replacing:nil error:&error], @"accepted %@", bad);
+        for (NSString *bad in @[@"", @"no scheme", @"file:///tmp/x", @"https://{query}.example", @"https://example.org/{q}"])
+            NSCAssert(![store saveQuicklink:@"bad" template:bad replacing:nil error:&error], @"accepted %@", bad);
+        NSCAssert([store saveQuicklink:@"Docs" template:@"https://example.org" replacing:nil error:&error], @"%@", error);
+        NSCAssert([[store quicklinkForInput:@"docs"].host isEqual:@"example.org"], @"mixed-case alias");
+        NSCAssert([store saveQuicklink:@"d" template:@"https://example.org/?q={query}" replacing:@"Docs" error:&error], @"%@", error);
+        NSCAssert(store.quicklinks[@"hn, news"], @"grouped default");
+        NSCAssert([store saveQuicklink:@"g, google, G" template:store.quicklinks[@"g"] replacing:@"g" error:&error], @"%@", error);
+        NSCAssert([store saveQuicklink:@"find" template:store.quicklinks[@"g, google"] replacing:nil error:&error], @"%@", error);
+        NSCAssert(store.quicklinks[@"find, g, google"], @"identical templates should merge");
+        NSCAssert(![store saveQuicklink:@"foo, GOOGLE" template:@"https://example.net" replacing:nil error:&error], @"duplicate alias");
+        NSCAssert([store saveQuicklink:@"hn, news" template:nil replacing:@"hn, news" error:&error], @"%@", error);
+        [reopened reload];
+        NSCAssert([reopened importPreferences:legacy error:&error], @"%@", error);
+        NSCAssert(![reopened quicklinkForInput:@"news"], @"removed group survived");
+        NSCAssert([[reopened quicklinkForInput:@"Google C++"] isEqual:[reopened quicklinkForInput:@"g C++"]] &&
+                  [[reopened quicklinkForInput:@"find C++"] isEqual:[reopened quicklinkForInput:@"g C++"]], @"alias lookup");
+        NSCAssert(![reopened quicklinkForInput:@"hn"] && ![reopened quicklinkForInput:@"docs"] &&
+                  [[reopened quicklinkForInput:@"D Test"].absoluteString isEqual:@"https://example.org/?q=Test"], @"quicklink persistence");
+
         NSCAssert(!store.snippetsEnabled && !store.snippets.count, @"snippets default off");
         NSCAssert([store saveSnippet:@":hello" replacement:@"First\nSecond" private:NO replacing:nil error:&error], @"%@", error);
         NSCAssert([store saveSnippet:@":work" replacement:@"Local only" private:YES replacing:nil error:&error], @"%@", error);
@@ -77,6 +103,14 @@ int main(void) {
         NSCAssert([store saveSnippet:@":work" replacement:nil private:YES replacing:@":work" error:&error], @"%@", error);
         [reopened reload];
         NSCAssert(reopened.snippets.count == 1 && [reopened.snippets[@":hi"] isEqual:@"Updated"], @"rename or delete failed");
+
+        NSDictionary *split = @{@"news": @"https://news.ycombinator.com", @"hn": @"https://news.ycombinator.com"};
+        NSCAssert([store saveValue:split key:@"quicklinks" identifier:nil error:&error], @"%@", error);
+        NSCAssert([store importPreferences:legacy error:&error], @"%@", error);
+        [reopened reload];
+        NSCAssert(reopened.quicklinks.count == 1 && reopened.quicklinks[@"hn, news"], @"legacy grouping");
+        NSCAssert([reopened saveQuicklink:@"hn, hacker" template:@"https://example.net" replacing:@"hn, news" error:&error], @"%@", error);
+        NSCAssert(![reopened quicklinkForInput:@"news"] && [[reopened quicklinkForInput:@"hacker"].host isEqual:@"example.net"], @"group edit");
 
         NSURL *link = [root URLByAppendingPathComponent:@"symlink.json"];
         NSCAssert([fs createSymbolicLinkAtPath:link.path withDestinationPath:@"bloodcast/config.json" error:&error], @"%@", error);
@@ -100,7 +134,8 @@ int main(void) {
         NSMutableDictionary *expected = edited.mutableCopy;
         expected[@"clipboardHistoryEnabled"] = @NO;
         NSCAssert([actual isEqual:expected], @"unrelated edits lost");
-        for (NSString *invalid in @[@"{", @"{\"launchAtLogin\":1}", @"{\"launcherShortcut\":\"shift+space\"}", @"{\"showLauncherOnStartup\":1}", @"{\"clipboardHistoryEnabled\":1}", @"{\"clipboardHistoryEnabled\":\"true\"}", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
+        for (NSString *invalid in @[@"{", @"{\"quicklinks\":[]}", @"{\"quicklinks\":{\"a\":false}}",
+                                    @"{\"quicklinks\":{\"b\":\"file:///tmp/b\"}}", @"{\"launchAtLogin\":1}", @"{\"launcherShortcut\":\"shift+space\"}", @"{\"showLauncherOnStartup\":1}", @"{\"clipboardHistoryEnabled\":1}", @"{\"clipboardHistoryEnabled\":\"true\"}", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
             NSCAssert([invalid writeToURL:config atomically:YES encoding:NSUTF8StringEncoding error:&error], @"%@", error);
             NSCAssert(![store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"invalid config was overwritten");
             NSCAssert([[store aliasesFor:mail] isEqual:aliases], @"last good config unavailable");

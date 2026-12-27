@@ -1,4 +1,4 @@
-#import "SnippetsView.h"
+#import "ConfigListView.h"
 #import "Snippets.h"
 #import "Settings.h"
 #import "LoginItem.h"
@@ -18,7 +18,7 @@
 @property id monitor;
 @property AppConfig *config;
 @property Snippets *expander;
-@property SnippetsView *snippets;
+@property ConfigListView *snippets, *quicklinks;
 @property NSSwitch *startup, *login;
 @property NSButton *approval;
 @property NSNumber *lastLoginPreference;
@@ -79,6 +79,7 @@
 - (void)reload {
     self.expander.entries = self.config.snippetsEnabled ? self.config.snippets : nil;
     [self.snippets reload];
+    [self.quicklinks reload];
     // Apply synced preferences only when they change, never on every keystroke.
     BOOL login = self.config.launchAtLogin;
     if (![self.lastLoginPreference isEqual:@(login)] && NSBundle.mainBundle.bundleIdentifier) {
@@ -318,9 +319,14 @@ static void divider(NSView *parent, CGFloat y) {
 }
 
 - (void)buildWindow {
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 750, 525)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    // Settings must be able to take keyboard focus even if macOS declines app activation.
+    self.window = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 750, 525)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
     self.window.releasedWhenClosed = NO;
+    self.window.hidesOnDeactivate = NO;
+    self.window.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
+                                     NSWindowCollectionBehaviorFullScreenAuxiliary;
     self.window.title = @"Bloodcast Settings";
     self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     self.window.delegate = self;
@@ -335,8 +341,8 @@ static void divider(NSView *parent, CGFloat y) {
     logo.frame = NSMakeRect(14, 459, 48, 48);
     [sidebar addSubview:logo];
     text(sidebar, @"Bloodcast", 68, 471, 18, YES);
-    NSArray *names = @[@"General", @"Applications", @"Shortcuts", @"Snippets"];
-    NSArray *symbols = @[@"gearshape", @"square.grid.2x2", @"keyboard", @"text.quote"];
+    NSArray *names = @[@"General", @"Applications", @"Shortcuts", @"Snippets", @"Quicklinks"];
+    NSArray *symbols = @[@"gearshape", @"square.grid.2x2", @"keyboard", @"text.quote", @"link"];
     NSMutableArray *buttons = [NSMutableArray array], *pages = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) {
         CGFloat y = 398 - i * 44;
@@ -367,10 +373,16 @@ static void divider(NSView *parent, CGFloat y) {
     self.applications = [[ApplicationsView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) config:self.config];
     [pages[1] addSubview:self.applications];
     [self buildShortcuts:pages[2]];
-    self.snippets = [[SnippetsView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) config:self.config expander:self.expander];
+    self.snippets = [[ConfigListView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) config:self.config snippetExpander:self.expander];
     [pages[3] addSubview:self.snippets];
+    self.quicklinks = [[ConfigListView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) quicklinks:self.config];
+    [pages[4] addSubview:self.quicklinks];
     [self selectPage:buttons[0]];
     [self.window center];
+}
+
+- (void)selectQuicklinks {
+    [self selectPage:self.navigation[4]];
 }
 
 - (void)editSnippet:(NSString *)trigger {
@@ -381,8 +393,11 @@ static void divider(NSView *parent, CGFloat y) {
 - (void)show {
     if (!self.window) [self buildWindow];
     [self stopRecording];
-    [self.applications reloadWithURLs:self.appURLs()];
+    if (!self.pages[1].hidden) [self.applications reloadWithURLs:self.appURLs()];
+    // A nonactivating panel can report the app as active while another app's
+    // window still covers Settings. Always request front ordering explicitly.
     [NSApp activate];
     [self.window makeKeyAndOrderFront:nil];
+    [self.window orderFrontRegardless];
 }
 @end
