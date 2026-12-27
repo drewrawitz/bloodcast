@@ -98,14 +98,22 @@ static NSTextField *label(NSView *parent, NSString *title, NSRect frame) {
     self.empty.hidden = self.keys.count > 0;
     if (!self.quicklinks) {
         self.toggle.state = self.config.snippetsEnabled;
-        BOOL blocked = self.toggle.state && self.keys.count && !self.expander.active;
-        self.status.textColor = blocked ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
-        self.status.stringValue = blocked ? @"Allow Accessibility in System Settings, then reopen Settings."
-                                         : @"Type a trigger in another app to insert its replacement.";
+        [self updateExpansionStatus:AXIsProcessTrusted()];
     }
     [self.table deselectAll:nil];
     [self.table reloadData];
     self.edit.enabled = self.remove.enabled = NO;
+}
+
+- (void)updateExpansionStatus:(BOOL)trusted {
+    BOOL enabled = self.toggle.state && self.keys.count;
+    self.status.textColor = enabled && (!trusted || !self.expander.active)
+        ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
+    if (!self.toggle.state) self.status.stringValue = @"Automatic expansion is off.";
+    else if (!self.keys.count) self.status.stringValue = @"Add a snippet to start expanding triggers.";
+    else if (!trusted) self.status.stringValue = @"Expansion paused. This copy lacks Accessibility access.";
+    else if (!self.expander.active) self.status.stringValue = @"Access granted, but the keyboard listener failed. Retry above.";
+    else self.status.stringValue = @"Type a trigger in another app to insert its replacement.";
 }
 
 - (void)finish:(NSError *)error {

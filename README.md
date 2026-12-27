@@ -140,7 +140,9 @@ Clips survive restarts. **Edit** updates the text in history and leaves the syst
 | <kbd>⌃ ⌘ →</kbd> | Last third |
 | <kbd>⌃ ⌘ Space</kbd> | Maximize within the visible desktop |
 
-Window commands need **System Settings → Privacy & Security → Accessibility** access. Grant it to Bloodcast and retry the command. If you rebuild often, [local signing](#local-signing) can preserve that grant. Some apps enforce minimum window sizes.
+Some apps enforce minimum window sizes. Window commands need **System Settings → Privacy & Security → Accessibility** access. Check **Bloodcast Settings → Shortcuts** or **Snippets** for the running copy’s status. Choose **Fix Access** to see its path, show it in Finder, or open Accessibility. If the switch is already on but Bloodcast reports no access, remove the old entry with the minus button and add the exact app from Finder. Keep Bloodcast Settings open while granting access so snippet expansion can restart automatically.
+
+The installed and development apps have the same name. With ad hoc signing, approving one build can leave the other without access. To reopen the existing development build without rebuilding, run `open build/Bloodcast.app` from the checkout after quitting Bloodcast. Use [local signing](#local-signing) for a consistent identity across builds.
 
 ### Open quicklinks
 
@@ -169,6 +171,33 @@ Open **Settings → Snippets**, click **Add**, and enter a trigger such as `:hel
 Triggers are case-sensitive. Use a colon followed by ASCII letters, digits, underscores or hyphens. Because expansion is immediate, one trigger cannot be a prefix of another. Replacements are literal text. Bloodcast sends Unicode keyboard events without using the clipboard. It skips expansion in Bloodcast and while macOS Secure Input is active.
 
 Shared snippets live in `config.json` under `"snippets"`, for example `{":hello": "Hello there!"}`. The switch saves `snippetsEnabled`, which defaults to false. Select **Private** when creating a snippet to save it in an owner-only `private.json` beside the config file. Keep that file out of version control. Both files store plain text.
+
+## Projects
+
+Add `"projectDirectories": ["~/www"]` to `config.json` or `private.json`. Bloodcast combines both lists and checks the immediate, non-hidden children of each directory when you open the launcher. Discovery is off by default.
+
+Commit a `bloodcast.json` at the root of a project along with its executable scripts.
+
+```json
+{
+  "name": "Example Site",
+  "aliases": ["site"],
+  "icon": "folder.fill",
+  "commands": [
+    { "name": "Start Development Server", "icon": "play.fill", "run": "scripts/start" },
+    { "name": "Open Website", "url": "http://localhost:8080" }
+  ]
+}
+```
+
+Type `site` and press Return to browse the commands in file order. Type to filter, press Return to select, or press Escape to go back. You can also type `site start` from the home screen.
+
+- Use an SF Symbol name for an optional icon. Give each command a unique name and either an HTTP(S) URL or a relative executable path inside the checkout.
+- Give scripts a shebang and run `chmod +x scripts/start`. Bloodcast runs them directly from the project root in the background. Put arguments and any PATH setup in the script. The app inherits the macOS GUI environment.
+- Print `bloodcast: Waiting for services…` on its own line for progress. Print `bloodcast-result: Ready` for a custom success message. On failure, exit with a nonzero status and Bloodcast shows the end of the output.
+- For personal changes, add a gitignored `bloodcast.local.json` with a `commands` array. Matching names replace shared commands in place. New commands follow them.
+
+Bloodcast asks for trust before the first action and again when either manifest or a directly listed executable changes. Approval stays on this Mac and applies to the whole checkout. Scripts run with your permissions and can load other files whose changes Bloodcast doesn't track. Review the repository before approving it.
 
 ## Dotfiles
 

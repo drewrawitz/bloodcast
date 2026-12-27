@@ -108,7 +108,8 @@ static CGEventRef handleKey(CGEventTapProxy proxy, CGEventType type, CGEventRef 
 - (void)setEntries:(NSDictionary *)entries {
     _entries = entries.copy;
     _matcher = [[SnippetMatcher alloc] initWithEntries:_entries];
-    if (!entries.count) { [self stop]; return; }
+    if (!entries.count || !AXIsProcessTrusted()) { [self stop]; return; }
+    if (_tap && !CFMachPortIsValid(_tap)) [self stop];
     if (_tap) { CGEventTapEnable(_tap, true); return; }
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventLeftMouseDown)
         | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown);

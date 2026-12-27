@@ -5,6 +5,7 @@
 @property(copy) void (^changed)(NSString *message);
 + (NSString *)identifierForURL:(NSURL *)url;
 - (void)reload;
+@property(readonly) NSArray<NSString *> *projectDirectories;
 + (NSArray<NSString *> *)parseAliases:(NSString *)input;
 @property(readonly) NSDictionary<NSString *, NSString *> *quicklinks;
 - (NSURL *)quicklinkForInput:(NSString *)input;

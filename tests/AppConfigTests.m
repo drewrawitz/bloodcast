@@ -104,6 +104,14 @@ int main(void) {
         [reopened reload];
         NSCAssert(reopened.snippets.count == 1 && [reopened.snippets[@":hi"] isEqual:@"Updated"], @"rename or delete failed");
 
+        [@"{\"projectDirectories\":[\"~/work\"]}" writeToURL:local atomically:YES encoding:NSUTF8StringEncoding error:&error];
+        NSCAssert([store saveValue:@[@"~/src"] key:@"projectDirectories" identifier:nil error:&error], @"%@", error);
+        NSCAssert([store saveSnippet:@":secret" replacement:@"Example" private:YES replacing:nil error:&error], @"%@", error);
+        [reopened reload];
+        NSArray *dirs = @[@"~/src", @"~/work"];
+        NSCAssert([reopened.projectDirectories isEqual:dirs], @"combine shared and private directories");
+        NSCAssert(![[NSString stringWithContentsOfURL:config encoding:NSUTF8StringEncoding error:nil] containsString:@"work"], @"directory leaked");
+
         NSDictionary *split = @{@"news": @"https://news.ycombinator.com", @"hn": @"https://news.ycombinator.com"};
         NSCAssert([store saveValue:split key:@"quicklinks" identifier:nil error:&error], @"%@", error);
         NSCAssert([store importPreferences:legacy error:&error], @"%@", error);

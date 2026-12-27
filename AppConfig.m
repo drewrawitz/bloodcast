@@ -283,9 +283,20 @@ static NSDictionary *readJSON(NSURL *file, NSError **error) {
         return NO;
     }
     if (!validateQuicklinks(json[@"quicklinks"], error) || !validateSnippets(json, local, error)) return NO;
+    for (NSDictionary *doc in @[json, local]) {
+        NSArray *dirs = doc[@"projectDirectories"] ?: @[];
+        if (![dirs isKindOfClass:NSArray.class]) return invalidEntry(error, @"Expected an array of project directories.");
+        for (NSString *dir in dirs)
+            if (![dir isKindOfClass:NSString.class] || !dir.stringByExpandingTildeInPath.isAbsolutePath)
+                return invalidEntry(error, @"Use absolute paths or ~/ paths in projectDirectories.");
+    }
     self.localDocument = local;
     self.document = json;
     return YES;
+}
+
+- (NSArray<NSString *> *)projectDirectories {
+    return [(self.document[@"projectDirectories"] ?: @[]) arrayByAddingObjectsFromArray:self.localDocument[@"projectDirectories"] ?: @[]];
 }
 
 - (void)reload {

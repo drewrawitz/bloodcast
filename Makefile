@@ -33,11 +33,13 @@ test:
 	blood test
 	blood check
 	blood lint
-	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Settings.m Snippets.m ConfigListView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
+	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Project.m Settings.m Snippets.m ConfigListView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
 	mkdir -p build
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit Shortcut.m AppConfig.m tests/AppConfigTests.m -o build/AppConfigTests
 	build/AppConfigTests
-	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework Carbon -framework ApplicationServices Snippets.m tests/SnippetTests.m -o build/SnippetTests
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit Project.m Toast.m tests/ProjectTests.m -o build/ProjectTests
+	build/ProjectTests
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework Carbon -framework ApplicationServices Snippets.m ConfigListView.m AppConfig.m Shortcut.m tests/SnippetTests.m -o build/SnippetTests
 	build/SnippetTests
 	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework ServiceManagement tests/LoginItemTests.m -o build/LoginItemTests
 	build/LoginItemTests

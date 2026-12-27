@@ -1,5 +1,38 @@
 #import "../Snippets.h"
 #import <Carbon/Carbon.h>
+#import "../ConfigListView.h"
+#import "../AppConfig.h"
+
+@interface TestConfig : AppConfig
+@end
+@implementation TestConfig
+- (BOOL)snippetsEnabled { return YES; }
+- (NSDictionary *)snippets { return @{@":sample": @"Example"}; }
+@end
+
+@interface TestListener : Snippets
+@property BOOL listening;
+@end
+@implementation TestListener
+- (BOOL)active { return self.listening; }
+@end
+
+static void testExpansionStatus(void) {
+    TestListener *listener = [TestListener new];
+    ConfigListView *view = [[ConfigListView alloc] initWithFrame:NSMakeRect(0, 0, 508, 416)
+        config:[TestConfig new] snippetExpander:listener];
+    NSTextField *status = [view valueForKey:@"status"];
+    [view updateExpansionStatus:NO];
+    NSCAssert([status.stringValue containsString:@"Accessibility"], @"missing access diagnosis");
+    [view updateExpansionStatus:YES];
+    NSCAssert([status.stringValue containsString:@"listener"], @"misdiagnosed listener failure");
+    NSCAssert(status.intrinsicContentSize.width <= status.frame.size.width, @"listener message clipped");
+    listener.listening = YES;
+    [view updateExpansionStatus:YES];
+    NSCAssert([status.stringValue containsString:@"trigger"], @"stale warning after recovering");
+    [view updateExpansionStatus:NO];
+    NSCAssert([status.stringValue containsString:@"paused"], @"revoked access must take priority");
+}
 
 // Deliver the same events as the session tap to a real editor without global input permissions.
 static void type(SnippetMatcher *matcher, NSTextView *view, NSString *input) {
@@ -19,6 +52,7 @@ static void type(SnippetMatcher *matcher, NSTextView *view, NSString *input) {
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        testExpansionStatus();
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 500)
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         NSTextView *view = [[NSTextView alloc] initWithFrame:window.contentView.bounds];

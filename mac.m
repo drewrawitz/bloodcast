@@ -1,4 +1,5 @@
 #import "AppIndex.h"
+#import "Project.h"
 #import "Settings.h"
 #import "Toast.h"
 #import "AppConfig.h"
@@ -152,8 +153,10 @@ static void alert(NSString *title, NSString *info) {
 
 // Accessibility uses a top-left origin on the primary screen. AppKit uses bottom-left.
 static void placeWindow(pid_t pid, NSUInteger slot) {
-    if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{
-        (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES })) return;
+    if (!AXIsProcessTrusted()) {
+        showToast(@"Window controls blocked · Bloodcast Settings → Shortcuts → Fix Access");
+        return;
+    }
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     CFTypeRef window = NULL, position = NULL, size = NULL;
     AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window);
@@ -195,11 +198,11 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
     if (window) CFRelease(window);
     if (position) CFRelease(position);
     if (size) CFRelease(size);
-    if (!ok) NSBeep();
+    if (!ok) showToast(@"Couldn’t move or resize the focused window");
 }
 
 typedef NS_ENUM(NSInteger, LauncherPage) {
-    LauncherHome, LauncherClipboard, LauncherSnippets
+    LauncherHome, LauncherClipboard, LauncherSnippets, LauncherProject
 };
 
 @interface Launcher : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDelegate,
@@ -215,6 +218,8 @@ typedef NS_ENUM(NSInteger, LauncherPage) {
 @property NSTimer *poll, *timer, *countdown;
 @property NSInteger change;
 @property LauncherPage page;
+@property NSArray<Project *> *projects;
+@property Project *project;
 @property NSView *preview;
 @property IOPMAssertionID assertion;
 @property pid_t target;
@@ -456,6 +461,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (self.panel.visible) { [self.panel orderOut:nil]; return; }
     [self resetInterval];
     [self reloadConfig];
+    self.projects = [Project discover:self.config.projectDirectories];
     self.target = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     self.page = LauncherHome;
     self.search.stringValue = @"";
@@ -712,6 +718,41 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     }
 }
 
+- (void)addCommands:(Project *)project results:(NSMutableArray<Entry *> *)results query:(NSString *)query {
+    for (NSDictionary *cmd in project.commands) {
+        NSString *name = cmd[@"name"];
+        if (query.length && ![fold(name) containsString:query]) continue;
+        NSString *detail = self.page == LauncherHome ? project.name : (cmd[@"url"] ? @"Open" : @"Run");
+        NSString *symbol = cmd[@"icon"] ?: (cmd[@"url"] ? @"link" : @"terminal");
+        Entry *item = entry(name, detail, symbol, ^{ [project performCommand:cmd]; });
+        item.score = [item.key hasPrefix:query] ? 1100 : 1050;
+        [results addObject:item];
+    }
+}
+
+- (void)addProjects:(NSMutableArray<Entry *> *)results query:(NSString *)query {
+    __weak Launcher *owner = self;
+    for (Project *project in self.projects) {
+        Entry *item = entry(project.name, @"Project  ›", project.icon, ^{
+            owner.project = project;
+            [owner showPage:LauncherProject];
+        });
+        item.keepOpen = YES;
+        NSString *prefix = nil;
+        for (NSString *alias in [project.aliases arrayByAddingObject:project.name]) {
+            NSString *key = fold(alias);
+            uint64_t rank = bc_rank(key.UTF8String, strlen(key.UTF8String), query.UTF8String, strlen(query.UTF8String));
+            item.score = MAX(item.score, [key isEqual:query] ? UINT64_MAX : rank);
+            if (key.length > prefix.length && [query hasPrefix:[key stringByAppendingString:@" "]]) prefix = key;
+        }
+        if (item.score) [results addObject:item];
+        if (prefix && item.score != UINT64_MAX) {
+            NSString *filter = [[query substringFromIndex:prefix.length] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            [self addCommands:project results:results query:filter];
+        }
+    }
+}
+
 - (void)refresh {
     [self closePreview];
     __weak Launcher *owner = self;
@@ -732,7 +773,12 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     if (!timed) [self resetInterval];
     NSMutableArray<Entry *> *results = [NSMutableArray array];
     self.table.rowHeight = self.page == LauncherSnippets ? 53 : 46;
-    if (self.page == LauncherSnippets) {
+    if (self.page == LauncherProject) {
+        self.search.placeholderString = [@"Search " stringByAppendingString:self.project.name];
+        self.footer.stringValue = [self.project.name stringByAppendingString:@"    ·    esc to go back"];
+        [self addCommands:self.project results:results query:query];
+        self.empty.stringValue = @"No matching commands";
+    } else if (self.page == LauncherSnippets) {
         self.search.placeholderString = @"Search snippets";
         self.footer.stringValue = @"Bloodcast Snippets    ·    esc to go back";
         NSDictionary *snippets = self.config.snippets;
@@ -788,6 +834,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
             }
             if (e.score) [results addObject:e];
         }
+        [self addProjects:results query:query];
         [self addQuicklinkMatches:results query:query excluding:quicklink];
         if (length) [results sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(Entry *a, Entry *b) {
             return [@(b.score) compare:@(a.score)];
@@ -891,7 +938,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     detail.alignment = NSTextAlignmentRight;
     detail.stringValue = e.detail;
     [cell addSubview:detail];
-    NSTextField *title = label(NSMakeRect(51, 12, 556 - detail.intrinsicContentSize.width, 22),
+    NSTextField *title = label(NSMakeRect(51, 12, 556 - MIN(210, detail.intrinsicContentSize.width), 22),
                                 16, NSFontWeightMedium, NSColor.labelColor);
     title.stringValue = e.title;
     [cell addSubview:title];

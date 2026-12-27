@@ -4,6 +4,7 @@
 #import "LoginItem.h"
 #import "ApplicationsView.h"
 #import <Carbon/Carbon.h>
+#import <Security/Security.h>
 
 #import "AppConfig.h"
 
@@ -13,14 +14,16 @@
 @property NSArray<NSView *> *pages;
 @property ApplicationsView *applications;
 @property ShortcutAction recordingAction;
-@property NSTextField *message;
+@property NSTextField *message, *windowWarning;
 @property NSSwitch *history;
 @property id monitor;
 @property AppConfig *config;
 @property Snippets *expander;
 @property ConfigListView *snippets, *quicklinks;
 @property NSSwitch *startup, *login;
-@property NSButton *approval;
+@property NSButton *approval, *windowAccess, *snippetAccess;
+@property NSTimer *accessTimer;
+@property BOOL trusted;
 @property NSNumber *lastLoginPreference;
 @end
 
@@ -168,7 +171,77 @@
 
 - (void)toggleRecordingHistory { self.toggleHistory(); [self update]; }
 
-- (void)windowDidBecomeKey:(NSNotification *)notification { [self updateLogin]; }
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    [self updateLogin];
+    [self checkAccess];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    [self.accessTimer invalidate];
+    self.accessTimer = nil;
+}
+
+- (void)checkAccess {
+    BOOL trusted = AXIsProcessTrusted();
+    if (trusted != self.trusted) {
+        self.trusted = trusted;
+        self.expander.entries = self.config.snippetsEnabled ? self.config.snippets : nil;
+    }
+    [self.snippets updateExpansionStatus:trusted];
+    BOOL inactive = trusted && self.expander.entries.count && !self.expander.active;
+    self.windowWarning.hidden = trusted;
+    self.windowAccess.title = trusted ? @"Accessibility Granted" : @"Fix Access…";
+    self.snippetAccess.title = inactive ? @"Retry Expansion" : self.windowAccess.title;
+    self.windowAccess.contentTintColor = trusted ? nil : NSColor.systemOrangeColor;
+    self.snippetAccess.contentTintColor = trusted && !inactive ? nil : NSColor.systemOrangeColor;
+}
+
+static BOOL adHocSignature(void) {
+    SecCodeRef code = NULL;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &code) != errSecSuccess) return NO;
+    CFDictionaryRef info = NULL;
+    OSStatus status = SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info);
+    CFRelease(code);
+    if (status != errSecSuccess) return NO;
+    NSDictionary *signature = CFBridgingRelease(info);
+    return ([signature[(__bridge NSString *)kSecCodeInfoFlags] unsignedIntValue] & kSecCodeSignatureAdhoc) != 0;
+}
+
+- (void)accessDetails:(NSButton *)sender {
+    [self checkAccess];
+    if (sender == self.snippetAccess && self.trusted && self.expander.entries.count && !self.expander.active) {
+        self.expander.entries = self.config.snippets;
+        [self checkAccess];
+        if (self.expander.active) return;
+    }
+    NSURL *app = NSBundle.mainBundle.bundleURL;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = self.trusted ? @"Accessibility granted to this copy" : @"This copy needs Accessibility access";
+    NSString *help = self.trusted
+        ? @"macOS allows this app to control windows and expand snippets."
+        : @"Enable Bloodcast in Privacy & Security → Accessibility. If it’s already on, the entry may belong to another build. Remove the old entry with the minus button, then add the running app shown below.";
+    if (self.trusted && self.expander.entries.count && !self.expander.active)
+        help = @"The keyboard listener couldn’t start. Quit and reopen this copy of Bloodcast, then retry expansion.";
+    if (adHocSignature())
+        help = [help stringByAppendingString:@"\n\nThis build is signed ad hoc. Rebuilding or switching copies can require approval again. For a consistent identity, run bin/bloodcast setup --sign-only before rebuilding."];
+    alert.informativeText = [NSString stringWithFormat:@"%@\n\n%@", help, app.path];
+    [alert addButtonWithTitle:@"Done"];
+    [alert addButtonWithTitle:@"Show in Finder"];
+    [alert addButtonWithTitle:@"Open Accessibility"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse choice) {
+        if (choice == NSAlertSecondButtonReturn)
+            [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[app]];
+        if (choice == NSAlertThirdButtonReturn)
+            [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+    }];
+}
+
+- (NSButton *)accessButton:(NSView *)page {
+    NSButton *button = [NSButton buttonWithTitle:@"Fix Access…" target:self action:@selector(accessDetails:)];
+    button.frame = NSMakeRect(348, 463, 188, 32);
+    [page addSubview:button];
+    return button;
+}
 
 - (void)updateLogin {
     SMAppServiceStatus status = SMAppService.mainAppService.status;
@@ -278,6 +351,10 @@ static void divider(NSView *parent, CGFloat y) {
 - (void)buildShortcuts:(NSView *)page {
     NSView *global = group(page, @"Launcher", 319, 104);
     NSView *windows = group(page, @"Window Management", 63, 208);
+    self.windowWarning = text(page, @"Window shortcuts need Accessibility access.", 200, 279, 13, NO);
+    self.windowWarning.textColor = NSColor.systemOrangeColor;
+    self.windowWarning.alignment = NSTextAlignmentRight;
+    self.windowWarning.frame = NSMakeRect(203, 279, 329, 20);
     NSMutableArray *buttons = [NSMutableArray array];
     for (ShortcutAction action = 0; action < ShortcutCount; action++) {
         BOOL windowAction = action >= FirstThird && action <= MaximizeWindow;
@@ -373,6 +450,8 @@ static void divider(NSView *parent, CGFloat y) {
     self.applications = [[ApplicationsView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) config:self.config];
     [pages[1] addSubview:self.applications];
     [self buildShortcuts:pages[2]];
+    self.windowAccess = [self accessButton:pages[2]];
+    self.snippetAccess = [self accessButton:pages[3]];
     self.snippets = [[ConfigListView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) config:self.config snippetExpander:self.expander];
     [pages[3] addSubview:self.snippets];
     self.quicklinks = [[ConfigListView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) quicklinks:self.config];
@@ -392,6 +471,13 @@ static void divider(NSView *parent, CGFloat y) {
 
 - (void)show {
     if (!self.window) [self buildWindow];
+    [self checkAccess];
+    if (!self.accessTimer) {
+        __weak Settings *owner = self;
+        self.accessTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
+            [owner checkAccess];
+        }];
+    }
     [self stopRecording];
     if (!self.pages[1].hidden) [self.applications reloadWithURLs:self.appURLs()];
     // A nonactivating panel can report the app as active while another app's
