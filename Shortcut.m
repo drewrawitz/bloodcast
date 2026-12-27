@@ -3,12 +3,28 @@
 
 @implementation Shortcut
 
++ (NSString *)titleFor:(ShortcutAction)action {
+    return @[@"Show Launcher", @"First Third", @"Center Third", @"Last Third", @"Maximize"][action];
+}
+
++ (NSString *)configKeyFor:(ShortcutAction)action {
+    return @[@"launcherShortcut", @"firstThirdShortcut", @"centerThirdShortcut",
+             @"lastThirdShortcut", @"maximizeShortcut"][action];
+}
+
++ (instancetype)defaultFor:(ShortcutAction)action {
+    return [self parse:@[@"cmd+space", @"ctrl+cmd+left", @"ctrl+cmd+down",
+                         @"ctrl+cmd+right", @"ctrl+cmd+space"][action]];
+}
+
 // Carbon key codes follow physical positions, independent of the active input source.
 static NSDictionary<NSString *, NSNumber *> *keys(void) {
     static NSDictionary *table;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         table = @{
+            @"left": @(kVK_LeftArrow), @"down": @(kVK_DownArrow),
+            @"right": @(kVK_RightArrow), @"up": @(kVK_UpArrow),
             @"space": @(kVK_Space),
             @"a": @(kVK_ANSI_A), @"b": @(kVK_ANSI_B), @"c": @(kVK_ANSI_C), @"d": @(kVK_ANSI_D),
             @"e": @(kVK_ANSI_E), @"f": @(kVK_ANSI_F), @"g": @(kVK_ANSI_G), @"h": @(kVK_ANSI_H),
@@ -55,7 +71,8 @@ static NSDictionary<NSString *, NSNumber *> *keys(void) {
     if (modifiers & cmdKey) { [parts addObject:@"cmd"]; [label appendString:@"⌘"]; }
     [parts addObject:key];
     shortcut->_name = [parts componentsJoinedByString:@"+"];
-    shortcut->_label = [label stringByAppendingFormat:@" %@", key.capitalizedString];
+    NSDictionary *arrows = @{@"left": @"←", @"down": @"↓", @"right": @"→", @"up": @"↑"};
+    shortcut->_label = [label stringByAppendingFormat:@" %@", arrows[key] ?: key.capitalizedString];
     return shortcut;
 }
 @end

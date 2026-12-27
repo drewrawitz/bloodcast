@@ -33,16 +33,29 @@
     return identifier ? self.document[@"apps"][identifier][@"aliases"] ?: @[] : @[];
 }
 
-- (Shortcut *)launcherShortcut {
-    return [Shortcut parse:self.document[@"launcherShortcut"] ?: @"cmd+space"];
+- (Shortcut *)shortcutFor:(ShortcutAction)action {
+    return [Shortcut parse:self.document[[Shortcut configKeyFor:action]]] ?: [Shortcut defaultFor:action];
 }
+
+- (NSArray<NSString *> *)configuredApps { return [self.document[@"apps"] allKeys]; }
 
 - (BOOL)showLauncherOnStartup {
     return [self.document[@"showLauncherOnStartup"] ?: @YES boolValue];
 }
 
-- (BOOL)saveLauncherShortcut:(Shortcut *)shortcut error:(NSError **)error {
-    return [self saveValue:shortcut.name key:@"launcherShortcut" identifier:nil error:error];
+- (BOOL)saveShortcut:(Shortcut *)shortcut forAction:(ShortcutAction)action error:(NSError **)error {
+    if (![self readDocument:error]) return NO;
+    for (ShortcutAction other = 0; other < ShortcutCount; other++) {
+        if (other != action && [[self shortcutFor:other].name isEqual:shortcut.name]) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:@{
+                NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@ is assigned to %@.", shortcut.label, [Shortcut titleFor:other]]
+            }];
+            return NO;
+        }
+    }
+    NSMutableDictionary *json = self.document.mutableCopy;
+    json[[Shortcut configKeyFor:action]] = shortcut.name;
+    return [self writeDocument:json error:error];
 }
 
 - (BOOL)saveShowLauncherOnStartup:(BOOL)show error:(NSError **)error {
@@ -63,7 +76,10 @@ static BOOL validDocument(id json) {
         id value = json[key];
         if (value && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()) return NO;
     }
-    if (json[@"launcherShortcut"] && ![Shortcut parse:json[@"launcherShortcut"]]) return NO;
+    for (ShortcutAction action = 0; action < ShortcutCount; action++) {
+        id name = json[[Shortcut configKeyFor:action]];
+        if (name && ![Shortcut parse:name]) return NO;
+    }
     NSDictionary *apps = json[@"apps"];
     if (apps && ![apps isKindOfClass:NSDictionary.class]) return NO;
     for (NSString *key in apps) {
@@ -90,7 +106,7 @@ static BOOL validDocument(id json) {
     if (!json) return NO;
     if (!validDocument(json)) {
         *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError userInfo:@{
-            NSLocalizedDescriptionKey: @"Check launcherShortcut (for example cmd+space), the startup and clipboard booleans, and app aliases and visibility."
+            NSLocalizedDescriptionKey: @"Check shortcut names (for example cmd+space), the startup and clipboard booleans, and app aliases and visibility."
         }];
         return NO;
     }
@@ -111,6 +127,10 @@ static BOOL validDocument(id json) {
     if (!json[@"launcherShortcut"]) {
         Shortcut *shortcut = [Shortcut key:[old[@"code"] unsignedIntValue] modifiers:[old[@"mods"] unsignedIntValue]];
         json[@"launcherShortcut"] = shortcut.name ?: @"cmd+space";
+    }
+    for (ShortcutAction action = FirstThird; action < ShortcutCount; action++) {
+        NSString *key = [Shortcut configKeyFor:action];
+        if (!json[key]) json[key] = [Shortcut defaultFor:action].name;
     }
     if (!json[@"showLauncherOnStartup"]) json[@"showLauncherOnStartup"] = [defaults boolForKey:@"StartHidden"] ? @NO : @YES;
     if (!json[@"clipboardHistoryEnabled"]) json[@"clipboardHistoryEnabled"] = @NO;
@@ -186,12 +206,15 @@ static BOOL validDocument(id json) {
 
 - (void)editAliases:(NSMenuItem *)item {
     NSURL *url = item.representedObject;
-    NSString *identifier = [AppConfig identifierForURL:url];
+    [self editAliasesFor:[AppConfig identifierForURL:url] url:url];
+}
+
+- (void)editAliasesFor:(NSString *)identifier url:(NSURL *)url {
     NSError *error = nil;
     if (![self readDocument:&error]) { [self report:error]; return; }
     NSAlert *alert = [NSAlert new];
-    alert.icon = [NSWorkspace.sharedWorkspace iconForFile:url.path];
-    alert.messageText = [@"Aliases for " stringByAppendingString:url.lastPathComponent.stringByDeletingPathExtension];
+    if (url) alert.icon = [NSWorkspace.sharedWorkspace iconForFile:url.path];
+    alert.messageText = [@"Aliases for " stringByAppendingString:url.lastPathComponent.stringByDeletingPathExtension ?: identifier];
     alert.informativeText = @"Separate aliases with commas. Leave blank to remove them.";
     NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 330, 26)];
     field.placeholderString = @"mail, email";
@@ -210,14 +233,19 @@ static BOOL validDocument(id json) {
 }
 
 - (void)hide:(NSMenuItem *)item {
-    [self update:@YES key:@"hidden" identifier:item.representedObject message:@"Hidden from search"];
+    [self setHidden:YES forApp:item.representedObject];
 }
 
 - (void)restore:(NSMenuItem *)item {
-    [self update:nil key:@"hidden" identifier:item.representedObject message:@"Restored to search"];
+    [self setHidden:NO forApp:item.representedObject];
 }
 
-- (void)reveal:(NSMenuItem *)item {
+- (void)setHidden:(BOOL)hidden forApp:(NSString *)identifier {
+    [self update:hidden ? @YES : nil key:@"hidden" identifier:identifier
+         message:hidden ? @"Hidden from search" : @"Restored to search"];
+}
+
+- (void)reveal:(id)sender {
     NSError *error = nil;
     if (![NSFileManager.defaultManager fileExistsAtPath:self.file.path] &&
         ![self saveValue:nil key:nil identifier:nil error:&error]) {
@@ -253,8 +281,4 @@ static BOOL validDocument(id json) {
     return menu;
 }
 
-- (void)manage {
-    [self reload];
-    [[self menuForURL:nil] popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
-}
 @end

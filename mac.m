@@ -204,11 +204,10 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     EventHotKeyID key;
     OSStatus result = GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
                                         NULL, sizeof(key), NULL, &key);
-    if (result || key.signature != 'Bcas') return eventNotHandledErr;
+    if (result || key.signature != 'Bcas' || key.id >= ShortcutCount) return eventNotHandledErr;
     Launcher *launcher = (__bridge Launcher *)context;
     if (launcher.settings.recording) {
-        [launcher.settings stopRecording];
-        NSBeep();
+        [launcher.settings pressedWhileRecording:key.id];
         return noErr;
     }
     if (!key.id) [launcher toggle];
@@ -234,28 +233,18 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self buildPanel];
     EventTypeSpec type = {kEventClassKeyboard, kEventHotKeyPressed};
     InstallApplicationEventHandler(hotkey, 1, &type, (__bridge void *)self, NULL);
-    UInt32 keys[] = {kVK_Space, kVK_LeftArrow, kVK_DownArrow, kVK_RightArrow, kVK_Space};
-    NSArray *names = @[@"", @"⌃⌘←", @"⌃⌘↓", @"⌃⌘→", @"⌃⌘Space"];
-    NSMutableArray *busy = [NSMutableArray array];
-    for (UInt32 i = 1; i < 5; i++) {
-        EventHotKeyRef ref;
-        EventHotKeyID ident = {'Bcas', i};
-        if (RegisterEventHotKey(keys[i], controlKey | cmdKey, ident,
-                                GetApplicationEventTarget(), 0, &ref) != noErr) [busy addObject:names[i]];
-    }
     self.config = [AppConfig new];
     NSError *migrationError = nil;
     if (![self.config importPreferences:NSUserDefaults.standardUserDefaults error:&migrationError])
         alert(@"Couldn’t load Bloodcast preferences", migrationError.localizedDescription);
     self.settings = [[Settings alloc] initWithConfig:self.config];
-    self.settings.conflicts = [busy componentsJoinedByString:@"  "];
     __weak Launcher *owner = self;
     [self setRecording:self.config.clipboardHistoryEnabled];
     self.config.changed = ^(NSString *message) {
         if (owner.panel.visible) [owner refresh];
         showToast(message);
     };
-    self.settings.manageApps = ^{ [owner.config manage]; };
+    self.settings.appURLs = ^{ return [owner.apps valueForKey:@"url"]; };
     self.settings.changed = ^{ [owner updateTooltip]; };
     self.settings.historyEnabled = ^BOOL{ return owner.poll != nil; };
     self.settings.toggleHistory = ^{ [owner toggleHistory]; };
@@ -522,12 +511,10 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         [items addObject:entry(@"Decaffeinate", @"Stop keeping awake", @"moon", ^{ [owner stopAwake]; })];
     [items addObject:entry(@"Caffeinate", @"Until stopped", @"cup.and.saucer", ^{ [owner awake:0]; })];
     [items addObject:entry(@"Settings", @"⌘ ,", @"gearshape", ^{ [owner showSettings]; })];
-    NSArray *titles = @[@"First Third", @"Center Third", @"Last Third", @"Maximize"];
-    NSArray *keys = @[@"⌃ ⌘ ←", @"⌃ ⌘ ↓", @"⌃ ⌘ →", @"⌃ ⌘ Space"];
     NSArray *symbols = @[@"rectangle.lefthalf.inset.filled", @"rectangle.center.inset.filled",
                          @"rectangle.righthalf.inset.filled", @"arrow.up.left.and.arrow.down.right"];
-    for (NSUInteger i = 0; i < titles.count; i++)
-        [items addObject:entry(titles[i], keys[i], symbols[i], ^{ placeWindow(owner.target, i); })];
+    for (NSUInteger i = 0; i < symbols.count; i++)
+        [items addObject:entry([Shortcut titleFor:i + FirstThird], [self.settings shortcutLabel:i + FirstThird], symbols[i], ^{ placeWindow(owner.target, i); })];
     if (!self.search.stringValue.length) return items;
     if (self.poll) {
         [items addObject:entry(@"Clear Clipboard History", @"Forget all entries", @"trash", ^{

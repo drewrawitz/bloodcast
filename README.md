@@ -17,7 +17,7 @@ Clipboard history keeps up to 100 entries or 64 MiB of clipboard data and thumbn
 
 ## Settings
 
-Search for Settings, press ⌘ comma in the launcher or choose Settings from the menu bar icon’s right-click menu. Click Show Launcher’s shortcut and press a letter, number or Space with Command, Option or Control. Shift is optional. Escape cancels recording. Reset restores ⌘ Space.
+Search for Settings, press ⌘ comma in the launcher or choose Settings from the menu bar icon’s right-click menu. In **Shortcuts**, click the binding beside Show Launcher or any window action. Press a letter, number, arrow or Space with Command, Option or Control. Shift is optional. Escape cancels recording. Reset restores that action’s default. Changes take effect immediately.
 
 If Spotlight takes ⌘ Space, choose a different shortcut or change the Spotlight binding in System Settings > Keyboard > Keyboard Shortcuts > Spotlight. Bloodcast leaves system preferences alone.
 
@@ -25,11 +25,11 @@ Settings also lets you show the launcher at startup, refresh indexed application
 
 ## Dotfiles and application settings
 
-Right-click an app result and choose **Edit Aliases…**. Enter comma-separated names such as `mail, email` for Mimestream. Exact aliases take priority over app names. Clear the field to remove the aliases. **Hide from Search** removes an app from results. Use **Settings > Application index > Manage…** to restore hidden apps or reveal the configuration file in Finder.
+Open **Settings > Applications** to search by app name or alias. Filter by **Aliases** or **Hidden** to review configured apps, including entries synced from another Mac. Choose **Add Alias…** or **Edit Aliases…** in the list, or right-click a launcher result and choose **Edit Aliases…**. Enter comma-separated names such as `mail, email` for Mimestream. Exact aliases take priority over app names. Clear the field to remove the aliases. **Hide from Search** removes an app from results. Use **Applications > Hidden > Restore** to show an app again. **General > Show in Finder** reveals the configuration file.
 
-Bloodcast stores these choices in `~/.config/bloodcast/config.json`, or `$XDG_CONFIG_HOME/bloodcast/config.json` when the app receives an absolute XDG path. The first edit or **Reveal Configuration in Finder** creates the file. You can symlink it to a file in your dotfiles repository. Bloodcast reads the file at startup and whenever you open the launcher or Settings. Existing JSON values take precedence when importing older macOS preferences.
+Bloodcast stores these choices in `~/.config/bloodcast/config.json`, or `$XDG_CONFIG_HOME/bloodcast/config.json` when the app receives an absolute XDG path. Bloodcast creates the file on first launch. You can symlink it to a file in your dotfiles repository. Bloodcast reads the file at startup and whenever you open the launcher or Settings. Existing JSON values take precedence when importing older macOS preferences.
 
-- `launcherShortcut` defaults to `cmd+space`. Combine `cmd`, `opt` or `ctrl` with optional `shift` and a letter, digit or `space`. Key names use physical US keyboard positions. If a shortcut is unavailable on one Mac, open Settings from the menu bar. The conflict leaves the shared file unchanged.
+- `launcherShortcut` defaults to `cmd+space`. Combine `cmd`, `opt` or `ctrl` with optional `shift` and a letter, digit, `space`, `left`, `right`, `up` or `down`. Key names use physical US keyboard positions. If a shortcut is unavailable on one Mac, open Settings from the menu bar. The conflict leaves the shared file unchanged.
 - `showLauncherOnStartup` defaults to true and controls whether the panel opens when Bloodcast starts.
 - `clipboardHistoryEnabled` defaults to false. Enabling this in a synced file enables local capture on each Mac using that file. Clipboard contents and active timers stay local and clear on quit.
 
@@ -38,6 +38,10 @@ Each key under `apps` is the app’s bundle identifier, falling back to the app 
 ```json
 {
   "launcherShortcut": "cmd+space",
+  "firstThirdShortcut": "ctrl+cmd+left",
+  "centerThirdShortcut": "ctrl+cmd+down",
+  "lastThirdShortcut": "ctrl+cmd+right",
+  "maximizeShortcut": "ctrl+cmd+space",
   "showLauncherOnStartup": true,
   "clipboardHistoryEnabled": true,
   "apps": {
@@ -49,7 +53,7 @@ Each key under `apps` is the app’s bundle identifier, falling back to the app 
 
 ## Window controls
 
-| Shortcut | Action |
+| Default shortcut | Action |
 | --- | --- |
 | ⌃ ⌘ ← | First third |
 | ⌃ ⌘ ↓ | Center third |

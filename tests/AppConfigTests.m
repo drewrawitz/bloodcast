@@ -24,11 +24,14 @@ int main(void) {
         [legacy setObject:@{@"code": @(kVK_ANSI_A), @"mods": @(optionKey | controlKey)} forKey:@"LauncherShortcut"];
         [legacy setBool:YES forKey:@"StartHidden"];
         NSCAssert([store importPreferences:legacy error:&error], @"%@", error);
-        NSCAssert([store.launcherShortcut.name isEqual:@"ctrl+opt+a"] && !store.showLauncherOnStartup, @"legacy import");
+        NSCAssert([[store shortcutFor:ShowLauncher].name isEqual:@"ctrl+opt+a"] && !store.showLauncherOnStartup, @"legacy import");
         NSCAssert(![legacy objectForKey:@"StartHidden"] && ![legacy objectForKey:@"LauncherShortcut"], @"legacy cleanup");
         Shortcut *custom = [Shortcut parse:@"cmd+shift+7"];
         NSCAssert([custom.label isEqual:@"⇧⌘ 7"], @"modifier order");
-        NSCAssert([store saveLauncherShortcut:custom error:&error], @"%@", error);
+        NSCAssert([store saveShortcut:custom forAction:ShowLauncher error:&error], @"%@", error);
+        NSCAssert([[store shortcutFor:CenterThird].label isEqual:@"⌃⌘ ↓"], @"default center");
+        NSCAssert([store saveShortcut:[Shortcut parse:@"opt+up"] forAction:CenterThird error:&error], @"%@", error);
+        NSCAssert(![store saveShortcut:[Shortcut parse:@"opt+up"] forAction:FirstThird error:&error], @"duplicate accepted");
         NSCAssert([store saveShowLauncherOnStartup:YES error:&error], @"%@", error);
         [legacy setBool:YES forKey:@"StartHidden"];
         [legacy setObject:@{@"code": @(kVK_Space), @"mods": @(cmdKey)} forKey:@"LauncherShortcut"];
@@ -38,8 +41,10 @@ int main(void) {
             NSCAssert(![Shortcut parse:name], @"invalid shortcut %@", name);
         NSCAssert([store saveValue:aliases key:@"aliases" identifier:mail error:&error], @"%@", error);
         AppConfig *reopened = [[AppConfig alloc] initWithFile:config];
-        NSCAssert(reopened.showLauncherOnStartup && [reopened.launcherShortcut.name isEqual:@"shift+cmd+7"],
+        NSCAssert(reopened.showLauncherOnStartup && [[reopened shortcutFor:ShowLauncher].name isEqual:@"shift+cmd+7"],
                   @"synced values must win and survive unrelated edits");
+        NSCAssert([[reopened shortcutFor:CenterThird].name isEqual:@"opt+up"], @"window shortcut lost");
+        NSCAssert([[reopened shortcutFor:FirstThird].name isEqual:@"ctrl+cmd+left"], @"duplicate overwrote existing value");
         NSCAssert([[reopened aliasesFor:mail] isEqual:aliases], @"aliases did not persist");
 
         NSURL *link = [root URLByAppendingPathComponent:@"symlink.json"];

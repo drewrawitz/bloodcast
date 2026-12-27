@@ -1,21 +1,26 @@
 #import "Settings.h"
+#import "ApplicationsView.h"
 #import <Carbon/Carbon.h>
 
 #import "AppConfig.h"
 
 @interface Settings ()
 @property NSWindow *window;
-@property NSButton *record;
+@property NSArray<NSButton *> *records, *navigation;
+@property NSArray<NSView *> *pages;
+@property ApplicationsView *applications;
+@property ShortcutAction recordingAction;
 @property NSTextField *message;
 @property NSSwitch *history;
 @property id monitor;
-@property EventHotKeyRef binding;
-@property Shortcut *active;
 @property AppConfig *config;
 @property NSSwitch *startup;
 @end
 
-@implementation Settings
+@implementation Settings {
+    EventHotKeyRef _bindings[ShortcutCount];
+    Shortcut *_active[ShortcutCount];
+}
 
 - (instancetype)initWithConfig:(AppConfig *)config {
     if ((self = [super init])) {
@@ -26,40 +31,46 @@
 }
 
 - (void)dealloc {
-    if (_binding) UnregisterEventHotKey(_binding);
+    for (NSUInteger i = 0; i < ShortcutCount; i++)
+        if (_bindings[i]) UnregisterEventHotKey(_bindings[i]);
 }
 
-- (NSString *)shortcut { return self.active.label ?: @"Shortcut unavailable"; }
+- (NSString *)shortcutLabel:(NSUInteger)action { return _active[action].label ?: @"Unavailable"; }
+- (NSString *)shortcut { return _active[ShowLauncher].label ?: @"Shortcut unavailable"; }
 
-// Reserve a new shortcut before writing. Keep the old one if either step fails.
-- (BOOL)bind:(Shortcut *)candidate save:(BOOL)save {
-    BOOL same = [self.active.name isEqual:candidate.name];
+- (void)warning:(NSString *)text {
+    self.message.textColor = NSColor.systemOrangeColor;
+    self.message.stringValue = text;
+}
+
+// Reserve the new combination before saving or releasing the working binding.
+- (BOOL)bind:(Shortcut *)candidate action:(ShortcutAction)action save:(BOOL)save {
+    BOOL same = [_active[action].name isEqual:candidate.name];
     EventHotKeyRef ref = NULL;
-    EventHotKeyID identifier = {'Bcas', 0};
+    EventHotKeyID identifier = {'Bcas', (UInt32)action};
     if (!same && RegisterEventHotKey(candidate.code, candidate.modifiers, identifier,
                                     GetApplicationEventTarget(), 0, &ref) != noErr) {
-        self.message.textColor = NSColor.systemOrangeColor;
-        self.message.stringValue = [candidate.label stringByAppendingString:
-            @" is unavailable. Check Spotlight or another app’s shortcuts, then try again."];
+        [self warning:[candidate.label stringByAppendingString:@" is in use. Choose another shortcut."]];
         return NO;
     }
     NSError *error = nil;
-    if (save && ![self.config saveLauncherShortcut:candidate error:&error]) {
+    if (save && ![self.config saveShortcut:candidate forAction:action error:&error]) {
         if (ref) UnregisterEventHotKey(ref);
-        [self report:error];
+        [self warning:error.localizedDescription];
         return NO;
     }
     if (!same) {
-        if (self.binding) UnregisterEventHotKey(self.binding);
-        self.binding = ref;
-        self.active = candidate;
+        if (_bindings[action]) UnregisterEventHotKey(_bindings[action]);
+        _bindings[action] = ref;
+        _active[action] = candidate;
         if (self.changed) self.changed();
     }
     return YES;
 }
 
 - (void)reload {
-    [self bind:self.config.launcherShortcut save:NO];
+    for (ShortcutAction action = 0; action < ShortcutCount; action++)
+        [self bind:[self.config shortcutFor:action] action:action save:NO];
     if (self.window && !self.recording) [self update];
 }
 
@@ -70,14 +81,17 @@
 }
 
 - (void)update {
-    Shortcut *saved = self.config.launcherShortcut;
-    BOOL available = [self.active.name isEqual:saved.name];
-    self.record.title = saved.label;
-    self.message.textColor = available ? NSColor.secondaryLabelColor : NSColor.systemOrangeColor;
-    self.message.stringValue = available ?
-        @"Click the shortcut to record a new combination. Press Esc to cancel." :
-        self.active ? [NSString stringWithFormat:@"Saved shortcut unavailable on this Mac. Still using %@.", self.active.label] :
-        @"Shortcut unavailable. Check Spotlight in System Settings or record another key combination.";
+    self.message.textColor = NSColor.secondaryLabelColor;
+    self.message.stringValue = @"Click a shortcut to change it. Press Esc to cancel.";
+    for (ShortcutAction action = 0; action < ShortcutCount; action++) {
+        Shortcut *saved = [self.config shortcutFor:action];
+        BOOL available = [_active[action].name isEqual:saved.name];
+        NSButton *button = self.records[action];
+        button.title = saved.label;
+        button.contentTintColor = available ? nil : NSColor.systemOrangeColor;
+        button.toolTip = available ? nil : [NSString stringWithFormat:@"Unavailable. Current binding: %@", [self shortcutLabel:action]];
+        if (!available) [self warning:@"An orange shortcut is unavailable on this Mac. Choose a different combination."];
+    }
     self.startup.state = self.config.showLauncherOnStartup;
     self.history.state = self.historyEnabled() ? NSControlStateValueOn : NSControlStateValueOff;
 }
@@ -92,18 +106,30 @@
 
 - (void)windowDidResignKey:(NSNotification *)notification { [self stopRecording]; }
 
-- (void)apply:(Shortcut *)candidate {
+- (void)pressedWhileRecording:(NSUInteger)action {
     [self stopRecording];
-    if ([self bind:candidate save:YES]) [self update];
+    if (action != self.recordingAction)
+        [self warning:[NSString stringWithFormat:@"Already assigned to %@.", [Shortcut titleFor:action]]];
 }
 
-- (void)resetShortcut { [self apply:[Shortcut parse:@"cmd+space"]]; }
+- (void)apply:(Shortcut *)candidate action:(ShortcutAction)action {
+    [self stopRecording];
+    if ([self bind:candidate action:action save:YES]) [self update];
+}
 
-- (void)startRecording {
-    if (self.monitor) { [self stopRecording]; return; }
-    self.record.title = @"Press shortcut…";
+- (void)resetShortcut:(NSButton *)sender {
+    [self apply:[Shortcut defaultFor:sender.tag] action:sender.tag];
+}
+
+- (void)startRecording:(NSButton *)sender {
+    if (self.monitor) {
+        [self stopRecording];
+        if (self.recordingAction == (NSUInteger)sender.tag) return;
+    }
+    self.recordingAction = sender.tag;
+    sender.title = @"Press shortcut…";
     self.message.textColor = NSColor.secondaryLabelColor;
-    self.message.stringValue = @"Use ⌘, ⌥ or ⌃ with a letter, number or Space. Esc cancels.";
+    self.message.stringValue = @"Use ⌘, ⌥ or ⌃ with a letter, number, arrow or Space. Esc cancels.";
     __weak Settings *owner = self;
     self.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         if (event.keyCode == kVK_Escape) { [owner stopRecording]; return nil; }
@@ -114,7 +140,7 @@
         if (flags & NSEventModifierFlagShift) mods |= shiftKey;
         if (flags & NSEventModifierFlagCommand) mods |= cmdKey;
         Shortcut *candidate = [Shortcut key:event.keyCode modifiers:mods];
-        if (candidate) [owner apply:candidate];
+        if (candidate) [owner apply:candidate action:owner.recordingAction];
         else NSBeep();
         return nil;
     }];
@@ -130,10 +156,11 @@
     }
 }
 
-- (void)manageApplications { self.manageApps(); }
+
 
 - (void)rescan:(NSButton *)sender {
     self.refreshApps();
+    [self.applications reloadWithURLs:self.appURLs()];
     sender.title = @"Refreshed";
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         sender.title = @"Refresh";
@@ -168,8 +195,76 @@ static NSSwitch *option(NSView *parent, NSString *title, CGFloat y, id target, S
     return control;
 }
 
+static void divider(NSView *parent, CGFloat y) {
+    NSBox *line = [NSBox new];
+    line.boxType = NSBoxSeparator;
+    line.frame = NSMakeRect(15, y, 478, 1);
+    [parent addSubview:line];
+}
+
+- (void)buildGeneral:(NSView *)page {
+    NSView *general = group(page, @"Launcher", 325, 98);
+    self.startup = option(general, @"Show launcher when Bloodcast starts", 62, self, @selector(toggleStartup:));
+    divider(general, 49);
+    text(general, @"Application index", 15, 15, 14, NO);
+    NSButton *rescan = [NSButton buttonWithTitle:@"Refresh" target:self action:@selector(rescan:)];
+    rescan.frame = NSMakeRect(383, 7, 110, 33);
+    [general addSubview:rescan];
+    NSView *clipboard = group(page, @"Clipboard", 201, 76);
+    self.history = option(clipboard, @"Enable clipboard history", 40, self, @selector(toggleRecordingHistory));
+    text(clipboard, @"Clips clear on quit. Bloodcast remembers this setting.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
+    NSView *config = group(page, @"Configuration", 77, 76);
+    text(config, @"config.json", 15, 42, 14, YES);
+    text(config, @"Settings, shortcuts and application aliases", 15, 16, 13, NO).textColor = NSColor.secondaryLabelColor;
+    NSButton *reveal = [NSButton buttonWithTitle:@"Show in Finder" target:self.config action:@selector(reveal:)];
+    reveal.frame = NSMakeRect(349, 22, 145, 32);
+    [config addSubview:reveal];
+}
+
+- (void)buildShortcuts:(NSView *)page {
+    NSView *global = group(page, @"Launcher", 367, 56);
+    NSView *windows = group(page, @"Window Management", 95, 224);
+    NSMutableArray *buttons = [NSMutableArray array];
+    for (ShortcutAction action = 0; action < ShortcutCount; action++) {
+        NSView *parent = action == ShowLauncher ? global : windows;
+        CGFloat y = action == ShowLauncher ? 0 : (ShortcutCount - action - 1) * 56;
+        if (y) divider(parent, y);
+        NSString *title = [Shortcut titleFor:action];
+        text(parent, title, 15, y + 18, 14, NO);
+        NSButton *record = [NSButton buttonWithTitle:@"Record" target:self action:@selector(startRecording:)];
+        record.frame = NSMakeRect(243, y + 12, 162, 32);
+        record.tag = action;
+        [record setAccessibilityLabel:title];
+        [parent addSubview:record];
+        [buttons addObject:record];
+        NSButton *reset = [NSButton buttonWithTitle:@"Reset" target:self action:@selector(resetShortcut:)];
+        reset.frame = NSMakeRect(415, y + 12, 78, 32);
+        reset.tag = action;
+        reset.toolTip = [@"Restore " stringByAppendingString:[Shortcut defaultFor:action].label];
+        [reset setAccessibilityLabel:[@"Reset " stringByAppendingString:title]];
+        [parent addSubview:reset];
+    }
+    self.records = buttons;
+    self.message = [NSTextField wrappingLabelWithString:@""];
+    self.message.frame = NSMakeRect(28, 35, 508, 44);
+    self.message.font = [NSFont systemFontOfSize:13];
+    [page addSubview:self.message];
+}
+
+- (void)selectPage:(NSButton *)sender {
+    [self stopRecording];
+    [self.window makeFirstResponder:nil];
+    for (NSButton *button in self.navigation) {
+        BOOL selected = sender == button;
+        self.pages[button.tag].hidden = !selected;
+        button.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:selected ? 0.12 : 0].CGColor;
+        [button setAccessibilitySelected:selected];
+    }
+    if (sender.tag == 1) [self.applications reloadWithURLs:self.appURLs()];
+}
+
 - (void)buildWindow {
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 536)
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 750, 525)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.window.releasedWhenClosed = NO;
     self.window.title = @"Bloodcast Settings";
@@ -178,48 +273,54 @@ static NSSwitch *option(NSView *parent, NSString *title, CGFloat y, id target, S
     NSView *body = self.window.contentView;
     body.wantsLayer = YES;
     body.layer.backgroundColor = [NSColor colorWithSRGBRed:0.135 green:0.134 blue:0.148 alpha:1].CGColor;
+    NSView *sidebar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 190, 525)];
+    sidebar.wantsLayer = YES;
+    sidebar.layer.backgroundColor = [NSColor colorWithWhite:0.10 alpha:1].CGColor;
+    [body addSubview:sidebar];
     NSImageView *logo = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
-    logo.frame = NSMakeRect(22, 457, 66, 66);
-    [body addSubview:logo];
-    text(body, @"Bloodcast", 96, 477, 23, YES);
-    NSView *keys = group(body, @"Global Shortcut", 311, 96);
-    text(keys, @"Show Launcher", 15, 61, 14, NO);
-    self.record = [NSButton buttonWithTitle:@"Record" target:self action:@selector(startRecording)];
-    self.record.frame = NSMakeRect(253, 54, 152, 32);
-    [keys addSubview:self.record];
-    NSButton *reset = [NSButton buttonWithTitle:@"Reset" target:self action:@selector(resetShortcut)];
-    reset.frame = NSMakeRect(415, 54, 78, 32);
-    reset.toolTip = @"Restore ⌘ Space";
-    [keys addSubview:reset];
-    self.message = [NSTextField wrappingLabelWithString:@""];
-    self.message.frame = NSMakeRect(15, 8, 478, 36);
-    self.message.font = [NSFont systemFontOfSize:13];
-    [keys addSubview:self.message];
-
-    NSView *general = group(body, @"Launcher", 165, 98);
-    self.startup = option(general, @"Show launcher when Bloodcast starts", 62, self, @selector(toggleStartup:));
-    NSBox *line = [NSBox new];
-    line.boxType = NSBoxSeparator;
-    line.frame = NSMakeRect(15, 49, 478, 1);
-    [general addSubview:line];
-    text(general, @"Application index", 15, 15, 14, NO);
-    NSButton *rescan = [NSButton buttonWithTitle:@"Refresh" target:self action:@selector(rescan:)];
-    rescan.frame = NSMakeRect(383, 7, 110, 33);
-    [general addSubview:rescan];
-    NSButton *manage = [NSButton buttonWithTitle:@"Manage…" target:self action:@selector(manageApplications)];
-    manage.frame = NSMakeRect(265, 7, 106, 33);
-    [general addSubview:manage];
-
-    NSView *clipboard = group(body, @"Clipboard", 42, 76);
-    self.history = option(clipboard, @"Enable clipboard history", 40, self, @selector(toggleRecordingHistory));
-    text(clipboard, @"Clips clear on quit. Bloodcast remembers this setting.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
-    text(body, self.conflicts.length ? [@"Window shortcuts unavailable   " stringByAppendingString:self.conflicts] : @"", 28, 11, 12, NO).textColor = NSColor.systemOrangeColor;
+    logo.frame = NSMakeRect(14, 459, 48, 48);
+    [sidebar addSubview:logo];
+    text(sidebar, @"Bloodcast", 68, 471, 18, YES);
+    NSArray *names = @[@"General", @"Applications", @"Shortcuts"];
+    NSArray *symbols = @[@"gearshape", @"square.grid.2x2", @"keyboard"];
+    NSMutableArray *buttons = [NSMutableArray array], *pages = [NSMutableArray array];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        CGFloat y = 398 - i * 44;
+        NSImage *symbol = [NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:nil];
+        NSImageView *icon = [NSImageView imageViewWithImage:symbol];
+        icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightMedium];
+        icon.contentTintColor = [NSColor colorWithSRGBRed:1 green:0.29 blue:0.33 alpha:1];
+        icon.frame = NSMakeRect(23, y + 8, 22, 22);
+        [sidebar addSubview:icon];
+        text(sidebar, names[i], 54, y + 9, 14, NO);
+        NSButton *button = [NSButton buttonWithTitle:@"" target:self action:@selector(selectPage:)];
+        [button setAccessibilityLabel:names[i]];
+        button.frame = NSMakeRect(12, y, 166, 38);
+        button.tag = i;
+        button.bordered = NO;
+        button.wantsLayer = YES;
+        button.layer.cornerRadius = 8;
+        [sidebar addSubview:button];
+        [buttons addObject:button];
+        NSView *page = [[NSView alloc] initWithFrame:NSMakeRect(190, 0, 560, 525)];
+        text(page, names[i], 26, 466, 22, YES);
+        [body addSubview:page];
+        [pages addObject:page];
+    }
+    self.navigation = buttons;
+    self.pages = pages;
+    [self buildGeneral:pages[0]];
+    self.applications = [[ApplicationsView alloc] initWithFrame:NSMakeRect(26, 31, 508, 416) config:self.config];
+    [pages[1] addSubview:self.applications];
+    [self buildShortcuts:pages[2]];
+    [self selectPage:buttons[0]];
     [self.window center];
 }
 
 - (void)show {
     if (!self.window) [self buildWindow];
     [self stopRecording];
+    [self.applications reloadWithURLs:self.appURLs()];
     [NSApp activate];
     [self.window makeKeyAndOrderFront:nil];
 }
