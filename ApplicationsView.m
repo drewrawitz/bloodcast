@@ -1,6 +1,10 @@
 #import "ApplicationsView.h"
 #import "AppConfig.h"
 
+typedef NS_ENUM(NSInteger, AppFilter) {
+    AllApps, VisibleApps, HiddenApps, AliasedApps
+};
+
 @interface ApplicationsView () <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
 @property AppConfig *config;
 @property NSSearchField *search;
@@ -15,14 +19,15 @@
 - (instancetype)initWithFrame:(NSRect)frame config:(AppConfig *)config {
     if (!(self = [super initWithFrame:frame])) return nil;
     _config = config;
-    _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 385, 230, 30)];
-    _search.placeholderString = @"Search apps and aliases";
+    _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 385, 151, 30)];
+    _search.placeholderString = @"Search apps";
+    _search.toolTip = @"Search apps and aliases";
     _search.delegate = self;
     [self addSubview:_search];
-    _filter = [NSSegmentedControl segmentedControlWithLabels:@[@"All", @"Aliases", @"Hidden"]
+    _filter = [NSSegmentedControl segmentedControlWithLabels:@[@"All", @"Visible", @"Hidden", @"Aliases"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(filterChanged)];
-    _filter.selectedSegment = 0;
-    _filter.frame = NSMakeRect(241, 384, 267, 32);
+    _filter.selectedSegment = AllApps;
+    _filter.frame = NSMakeRect(162, 384, 346, 32);
     [self addSubview:_filter];
 
     NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 508, 370)];
@@ -81,24 +86,30 @@
 - (void)updateRows {
     NSMutableArray *results = [NSMutableArray array];
     NSString *query = self.search.stringValue;
-    NSUInteger aliases = 0, hidden = 0;
+    AppFilter filter = self.filter.selectedSegment;
+    NSUInteger aliases = 0, hidden = 0, visible = 0;
     for (NSString *identifier in self.identifiers) {
         NSArray *names = [self.config aliasesFor:identifier];
         BOOL hide = [self.config isHidden:identifier];
+        BOOL shown = !hide && self.urls[identifier] != nil;
+        if (shown) visible++;
         if (names.count) aliases++;
         if (hide) hidden++;
-        if (self.filter.selectedSegment == 1 && !names.count) continue;
-        if (self.filter.selectedSegment == 2 && !hide) continue;
+        if (filter == VisibleApps && !shown) continue;
+        if (filter == AliasedApps && !names.count) continue;
+        if (filter == HiddenApps && !hide) continue;
         if (query.length && ![[self name:identifier] localizedStandardContainsString:query] &&
             ![[names componentsJoinedByString:@", "] localizedStandardContainsString:query]) continue;
         [results addObject:identifier];
     }
-    [self.filter setLabel:[NSString stringWithFormat:@"Aliases (%lu)", aliases] forSegment:1];
-    [self.filter setLabel:[NSString stringWithFormat:@"Hidden (%lu)", hidden] forSegment:2];
+    [self.filter setLabel:[NSString stringWithFormat:@"Visible (%lu)", visible] forSegment:VisibleApps];
+    [self.filter setLabel:[NSString stringWithFormat:@"Aliases (%lu)", aliases] forSegment:AliasedApps];
+    [self.filter setLabel:[NSString stringWithFormat:@"Hidden (%lu)", hidden] forSegment:HiddenApps];
     self.results = results;
     self.empty.hidden = results.count > 0;
     self.empty.stringValue = query.length ? @"No matching applications" :
-        @[@"No applications found", @"No aliases yet. Choose All to add one.", @"No hidden applications"][self.filter.selectedSegment];
+        @[@"No applications found", @"No visible applications", @"No hidden applications",
+          @"No aliases yet. Choose All to add one."][filter];
     [self.table reloadData];
 }
 
