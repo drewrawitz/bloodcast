@@ -1,0 +1,104 @@
+#!/bin/bash
+set -euo pipefail
+
+app="$HOME/Applications/Bloodcast.app"
+# Resolve links so the CLI also works from a symlink on PATH.
+script="$0"
+while [[ -L "$script" ]]; do
+  target=$(readlink "$script")
+  if [[ "$target" == /* ]]; then script="$target"; else script="$(dirname "$script")/$target"; fi
+done
+root=$(cd "$(dirname "$script")/.." && pwd -P)
+workspace="${BLOODCAST_WORKSPACE:-$root}"
+dev="$workspace/build/Bloodcast.app"
+
+usage() {
+  cat <<'HELP'
+Usage: bloodcast [command]
+
+  (no command)  Open the installed app
+  install       Install this build without launching it
+  setup         Set up local signing, install this build and open it
+  update        Fetch, install and open the latest build
+  restart       Restart the installed build
+  quit          Quit the managed or development build
+  version       Print the installed Git revision
+  dev           Build and switch to the development checkout
+  stable        Switch to the installed build without rebuilding
+  help          Show this help
+HELP
+}
+
+# Only stop our own two copies. Wait until the app releases its session lock.
+quit_bloodcast() {
+  local pid binary
+  for pid in $(pgrep -x -u "$(id -u)" Bloodcast || true); do
+    binary=$(ps -p "$pid" -o comm=) || continue
+    case "$binary" in
+      "$app/Contents/MacOS/Bloodcast"|"$dev/Contents/MacOS/Bloodcast") ;;
+      *) echo "Quit the other copy of Bloodcast first: $binary" >&2; exit 1 ;;
+    esac
+    if [[ "$binary" == "${1-}/Contents/MacOS/Bloodcast" ]]; then continue; fi
+    kill -TERM "$pid"
+    for _ in {1..50}; do
+      if ! kill -0 "$pid" 2>/dev/null; then break; fi
+      sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "Bloodcast did not quit. Quit it manually and try again." >&2
+      exit 1
+    fi
+  done
+}
+
+require_install() {
+  if [[ ! -d "$app" ]]; then
+    echo "Bloodcast is not installed. Run bloodcast setup." >&2
+    exit 1
+  fi
+}
+
+if (( $# > 1 )); then
+  case "$*" in
+    "setup --sign-only"|"install --launch") ;;
+    *) usage >&2; exit 2 ;;
+  esac
+fi
+case "${1-}" in
+  "") require_install; open "$app" ;;
+  help|-h|--help) usage ;;
+  version|-v|--version)
+    require_install
+    if ! xattr -p dev.bloodcast.revision "$app" 2>/dev/null; then
+      echo "Unknown installed revision. Run bloodcast update." >&2
+      exit 1
+    fi ;;
+  quit) quit_bloodcast ;;
+  stable|restart)
+    require_install
+    codesign --verify --strict "$app"
+    if [[ "$1" == stable ]]; then quit_bloodcast "$app"; else quit_bloodcast; fi
+    open "$app" ;;
+  dev)
+    if [[ ! -f "$workspace/Makefile" ]]; then
+      echo "Expected the development checkout at $workspace." >&2
+      exit 1
+    fi
+    make -C "$workspace" app
+    quit_bloodcast
+    open "$dev" ;;
+  setup)
+    "$root/scripts/setup-signing.sh"
+    if [[ "${2-}" != --sign-only ]]; then exec "$root/scripts/install.sh" --launch; fi ;;
+  install)
+    shift
+    exec "$root/scripts/install.sh" "$@" ;;
+  update)
+    if [[ ! -e "$root/.git" ]]; then
+      echo "Use your package manager to update this installation." >&2
+      exit 1
+    fi
+    git -C "$root" pull --ff-only
+    exec "$root/scripts/install.sh" --launch ;;
+  *) usage >&2; exit 2 ;;
+esac

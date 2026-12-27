@@ -40,6 +40,27 @@ This builds, signs locally, and opens `build/Bloodcast.app`. Press <kbd>⌘ Spac
 
 > **If Spotlight opens instead**, right-click the Bloodcast menu bar icon and choose **Settings → Shortcuts**. Record a different combination or reassign Spotlight in **System Settings → Keyboard → Keyboard Shortcuts → Spotlight**.
 
+### Install and manage Bloodcast
+
+For a persistent installation, run `bin/bloodcast setup` from the clone. It runs the [local signing setup](#local-signing), builds the committed Git revision, and opens `~/Applications/Bloodcast.app`. To use ad hoc signing instead, skip setup and run `bin/bloodcast install` followed by `bin/bloodcast`.
+
+Keep the clone and add its `bin` directory to your PATH, or symlink `bin/bloodcast` into a directory already on PATH. The CLI resolves that link back to the checkout.
+
+| Command | What it does |
+| --- | --- |
+| `bloodcast` | Open the installed app. |
+| `bloodcast setup` | Set up signing, install, and open the app. |
+| `bloodcast install` | Install the committed revision without launching or quitting the app. |
+| `bloodcast update` | Fast-forward the checkout from its Git upstream, install, and open it. |
+| `bloodcast restart` | Restart using the installed copy. |
+| `bloodcast quit` | Stop the installed or development copy. |
+| `bloodcast version` | Print the Git revision of the installed app. |
+| `bloodcast dev` | Build and launch the working tree, including uncommitted edits. |
+| `bloodcast stable` | Switch to the installed app without rebuilding. |
+| `bloodcast help` | List available commands. |
+
+The installer builds and signs in a temporary directory before switching. It refuses to overwrite an unmanaged app. Set `BLOODCAST_WORKSPACE` to use another development checkout.
+
 ## Try it
 
 | Type or press | What happens |
@@ -181,6 +202,6 @@ Only one Bloodcast session runs at a time. Opening a second copy leaves the firs
 
 By default, `make app` signs ad hoc. This requires no developer account, but macOS may ask for Accessibility access again when the executable changes.
 
-For a stable identity on one Mac, create a self-signed **Code Signing** certificate named exactly `Bloodcast Local Development` in your login keychain. Use only that common name for the subject. Limit its trust to code signing for your user account. Export the public certificate in PEM format to `~/Library/Application Support/Bloodcast/signing.pem`. Keep the private key in Keychain.
+Run `bin/bloodcast setup --sign-only` to set up signing without installing. Choose a temporary passphrase, repeat it in the macOS import dialog, and approve code-signing trust for **Bloodcast Local Development**. The [setup script](scripts/setup-signing.sh) imports a non-exportable key into your login keychain, authorizes `/usr/bin/codesign`, and saves the public certificate in `~/Library/Application Support/Bloodcast/signing.pem`. Trust is limited to code signing for your user. Rerunning setup keeps an existing certificate or resumes a cancelled trust prompt.
 
 The build uses the fingerprint of that specific certificate. It never searches for a developer account or picks another signing identity. An invalid certificate or missing private key stops the build. Keep the certificate file in place and use the same `build/Bloodcast.app` path. Grant Accessibility once after switching identities.
