@@ -6,17 +6,17 @@ priv fn peek(s: [u8], mut pos: u64) -> u8 {
     if pos < s.len() { s[pos] } else { 0 }
 }
 
-priv fn expression(s: [u8], mut pos: u64, min_prec: u64) -> f64 fails { std.Malformed } {
+priv fn expression(s: [u8], mut pos: u64, mut operated: bool, min_prec: u64) -> f64 fails { std.Malformed } {
     let first = peek(s, mut pos)
     let x: f64 = 0.0
     if first == '(' {
         pos += 1
-        x = expression(s, mut pos, 1)?
+        x = expression(s, mut pos, mut operated, 1)?
         if peek(s, mut pos) != ')' { fail std.Malformed { at: pos } }
         pos += 1
     } else if first == '-' || first == '+' {
         pos += 1
-        x = expression(s, mut pos, 3)?
+        x = expression(s, mut pos, mut operated, 3)?
         if first == '-' { x = -x }
     } else {
         let start = pos
@@ -31,6 +31,7 @@ priv fn expression(s: [u8], mut pos: u64, min_prec: u64) -> f64 fails { std.Malf
     loop {
         let op = peek(s, mut pos)
         if op == '%' {
+            operated = true
             x /= 100.0
             pos += 1
             continue
@@ -38,7 +39,8 @@ priv fn expression(s: [u8], mut pos: u64, min_prec: u64) -> f64 fails { std.Malf
         let prec: u64 = if op == '+' || op == '-' { 1 } else if op == '*' || op == '/' { 2 } else { 0 }
         if prec < min_prec { break }
         pos += 1
-        let rhs = expression(s, mut pos, prec + 1)?
+        operated = true
+        let rhs = expression(s, mut pos, mut operated, prec + 1)?
         if op == '+' { x += rhs }
         else if op == '-' { x -= rhs }
         else if op == '*' { x *= rhs }
@@ -52,8 +54,9 @@ priv fn expression(s: [u8], mut pos: u64, min_prec: u64) -> f64 fails { std.Malf
 pub fn calculate(s: [u8], mut result: [f64]) -> bool {
     if s.len() > 256 || result.len() == 0 { return false }
     let pos: u64 = 0
-    let value = expression(s, mut pos, 1) catch { std.Malformed { .. } => return false }
-    if pos != s.len() || !value.is_finite() { return false }
+    let operated = false
+    let value = expression(s, mut pos, mut operated, 1) catch { std.Malformed { .. } => return false }
+    if !operated || pos != s.len() || !value.is_finite() { return false }
     result[0] = value
     true
 }
@@ -67,4 +70,15 @@ test "arithmetic precedence and invalid expressions" {
     assert !calculate("(1+2", mut out)
     assert !calculate("2+", mut out)
     assert !calculate("1abc", mut out)
+}
+
+test "numeric app searches require an operation to show a calculator result" {
+    let out: Vec<f64> = [0.0]
+    assert !calculate("1", mut out)
+    assert !calculate("123", mut out)
+    assert !calculate("1.5", mut out)
+    assert !calculate("-1", mut out)
+    assert !calculate("(1)", mut out)
+    assert calculate("(4-2)", mut out) && out[0] == 2.0
+    assert calculate("20%", mut out) && out[0] == 0.2
 }
