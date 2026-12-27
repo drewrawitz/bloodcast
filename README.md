@@ -58,7 +58,7 @@ This builds, signs locally, and opens `build/Bloodcast.app`. Press <kbd>⌘ Spac
 
 Bloodcast watches your Applications folders for installs, renames, and removals. If an app is missing, run **Refresh Applications**.
 
-Exact aliases come first, then exact app names. For partial matches, apps you open frequently or recently through Bloodcast get a small boost. Each launch loses half its weight every week. Bloodcast saves a score and timestamp per app locally on this Mac. It never saves your searches.
+Exact aliases come first, followed by exact names, name prefixes, word prefixes, substrings, and finally letters matched in order with gaps. Within each partial match type, apps you open frequently or recently through Bloodcast get a small boost. Each launch loses half its weight every week. Bloodcast saves a score and timestamp per app locally on this Mac. It never saves your searches.
 
 ### Keep your Mac awake
 

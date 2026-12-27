@@ -15,6 +15,20 @@ pub fn main() {
 pub fn rank(name: [u8], query: [u8]) -> u64 {
     if query.len() == 0 { return 1 }
     if name.len() < query.len() { return 0 }
+
+    // Leave room between match types for AppIndex's 40-point launch boost.
+    // A later word prefix can still beat an earlier match inside a word.
+    let substring = false
+    for start in 0..=(name.len() - query.len()) {
+        if name[start] != query[0] { continue }
+        if !std.slice.eq(name[start..start + query.len()], query) { continue }
+        if name.len() == query.len() { return 1000 }
+        if start == 0 { return 800 }
+        if name[start - 1] == ' ' { return 600 }
+        substring = true
+    }
+    if substring { return 400 }
+
     let matched: u64 = 0
     let score: u64 = 1
     let last: u64 = 0
@@ -25,10 +39,7 @@ pub fn rank(name: [u8], query: [u8]) -> u64 {
         if i == last { score += 10 }
         last = i + 1
         matched += 1
-        if matched == query.len() {
-            if name.len() == matched { return 1000 + score }
-            return score
-        }
+        if matched == query.len() { return std.num.min(score, 300) }
     }
     0
 }
@@ -52,6 +63,18 @@ test "rank exact, start, word boundary and subsequence" {
     assert rank("apple mail", "mail") > rank("email", "mail")
     assert rank("visual studio code", "vsc") > 0
     assert rank("mail", "mia") == 0
+    assert rank("mail", "") == 1
+    assert rank("mail", "mailbox") == 0
+}
+
+test "a later word prefix beats an earlier substring and scattered letters" {
+    let snippets = rank("bloodcast snippets", "sni")
+    assert snippets == rank("my snippets", "sni")
+    assert snippets == rank("asni snippets", "sni")
+    assert snippets > rank("screen sharing", "sni") + 40
+    assert rank("asni", "sni") > rank("screen sharing", "sni") + 40
+    // Even many matching initials cannot overtake a contiguous match.
+    assert rank("xabcdefghijkl", "abcdefghijkl") > rank("a b c d e f g h i j k l", "abcdefghijkl") + 40
 }
 
 test "timer units and bounds" {

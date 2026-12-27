@@ -128,7 +128,7 @@ static NSString *const usageKey = @"AppLaunchUsage";
     if (!score || score == UINT64_MAX) return score; // Non-match or exact alias.
     if (exact) return UINT64_MAX - 1;
     double weight = [self weightFor:appID at:NSDate.timeIntervalSinceReferenceDate];
-    // Bounded well below the 100-point prefix signal in main.blood.
+    // Keep the boost smaller than the gaps between match types in main.blood.
     return score + (uint64_t)round(40 * (weight / (weight + 2)));
 }
 @end
