@@ -151,6 +151,20 @@ static void alert(NSString *title, NSString *info) {
     [a runModal];
 }
 
+static Entry *systemCommand(NSString *title, NSString *symbol, AEEventID dialog) {
+    return entry(title, @"Confirm in macOS", symbol, ^{
+        ProcessSerialNumber system = {0, kSystemProcess};
+        NSAppleEventDescriptor *target = [NSAppleEventDescriptor
+            descriptorWithDescriptorType:typeProcessSerialNumber bytes:&system length:sizeof(system)];
+        NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass
+            eventID:dialog targetDescriptor:target returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+        NSError *error = nil;
+        [event sendEventWithOptions:NSAppleEventSendNoReply | NSAppleEventSendCanInteract
+                            timeout:kAEDefaultTimeout error:&error];
+        if (error) alert([@"Couldn’t open " stringByAppendingString:title], error.localizedDescription);
+    });
+}
+
 // Accessibility uses a top-left origin on the primary screen. AppKit uses bottom-left.
 static void placeWindow(pid_t pid, NSUInteger slot) {
     if (!AXIsProcessTrusted()) {
@@ -612,7 +626,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self refresh];
 }
 
-- (NSArray<Entry *> *)commands {
+- (NSArray<Entry *> *)commandsForQuery:(NSString *)query {
     __weak Launcher *owner = self;
     NSMutableArray *items = [NSMutableArray array];
     Entry *clips = entry(@"Clipboard History", [self.settings shortcutLabel:ShowClipboard], @"clipboard", ^{ [owner showHistory]; });
@@ -631,7 +645,11 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
                          @"rectangle.righthalf.inset.filled", @"arrow.up.left.and.arrow.down.right"];
     for (NSUInteger i = 0; i < symbols.count; i++)
         [items addObject:entry([Shortcut titleFor:i + FirstThird], [self.settings shortcutLabel:i + FirstThird], symbols[i], ^{ placeWindow(owner.target, i); })];
-    if (!self.search.stringValue.length) return items;
+    if (!query.length) return items;
+    // Request the same confirmation dialogs as the Apple menu, never immediate session changes.
+    [items addObject:systemCommand(@"Restart", @"arrow.clockwise", kAEShowRestartDialog)];
+    [items addObject:systemCommand(@"Shut Down", @"power", kAEShowShutdownDialog)];
+    [items addObject:systemCommand(@"Log Out", @"rectangle.portrait.and.arrow.right", kAELogOut)];
     Entry *quicklinks = entry(@"Quicklinks", @"Open Settings", @"link", ^{
         [owner showSettings];
         [owner.settings selectQuicklinks];
@@ -819,7 +837,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         self.empty.stringValue = @"No matching apps or commands";
         const char *q = query.UTF8String;
         size_t length = strlen(q);
-        for (Entry *e in [[self commands] arrayByAddingObjectsFromArray:self.apps]) {
+        for (Entry *e in [[self commandsForQuery:query] arrayByAddingObjectsFromArray:self.apps]) {
             if (e.appID && [self.config isHidden:e.appID]) continue;
             const char *key = e.key.UTF8String;
             e.score = bc_rank(key, strlen(key), q, length);

@@ -71,6 +71,7 @@ The installer builds and signs in a temporary directory before switching. It ref
 | <kbd>⌘ Return</kbd> | Reveal the selected app in Finder. |
 | `(85 + 15) * 20%` | See `20` and press Return to copy it. |
 | `caf 45m` | Keep the display awake for 45 minutes. |
+| `restart`, `shut down`, or `log out` | Press Return to open the macOS confirmation dialog. Press Escape to cancel. |
 | <kbd>⇧ ⌘ V</kbd> | Open clipboard history from any app. |
 | <kbd>⌘ Y</kbd> | Search copied text and images while the launcher is open. |
 | <kbd>⌘ ,</kbd> | Open Settings from the launcher. |
