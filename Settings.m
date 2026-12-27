@@ -110,6 +110,8 @@ static NSDictionary *defaultShortcut(void) {
     [NSUserDefaults.standardUserDefaults setBool:!sender.state forKey:@"StartHidden"];
 }
 
+- (void)manageApplications { self.manageApps(); }
+
 - (void)rescan:(NSButton *)sender {
     self.refreshApps();
     sender.title = @"Refreshed";
@@ -147,7 +149,7 @@ static NSSwitch *option(NSView *parent, NSString *title, CGFloat y, id target, S
 }
 
 - (void)buildWindow {
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 462)
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 536)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.window.releasedWhenClosed = NO;
     self.window.title = @"Bloodcast Settings";
@@ -156,6 +158,10 @@ static NSSwitch *option(NSView *parent, NSString *title, CGFloat y, id target, S
     NSView *body = self.window.contentView;
     body.wantsLayer = YES;
     body.layer.backgroundColor = [NSColor colorWithSRGBRed:0.135 green:0.134 blue:0.148 alpha:1].CGColor;
+    NSImageView *logo = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    logo.frame = NSMakeRect(22, 457, 66, 66);
+    [body addSubview:logo];
+    text(body, @"Bloodcast", 96, 477, 23, YES);
     NSView *keys = group(body, @"Global Shortcut", 311, 96);
     text(keys, @"Show Launcher", 15, 61, 14, NO);
     self.record = [NSButton buttonWithTitle:@"Record" target:self action:@selector(startRecording)];
@@ -181,10 +187,13 @@ static NSSwitch *option(NSView *parent, NSString *title, CGFloat y, id target, S
     NSButton *rescan = [NSButton buttonWithTitle:@"Refresh" target:self action:@selector(rescan:)];
     rescan.frame = NSMakeRect(383, 7, 110, 33);
     [general addSubview:rescan];
+    NSButton *manage = [NSButton buttonWithTitle:@"Manage…" target:self action:@selector(manageApplications)];
+    manage.frame = NSMakeRect(265, 7, 106, 33);
+    [general addSubview:manage];
 
     NSView *clipboard = group(body, @"Clipboard", 42, 76);
     self.history = option(clipboard, @"Keep clipboard history for this session", 40, self, @selector(toggleRecordingHistory));
-    text(clipboard, @"Up to 100 text clips in memory. Turning this off clears them.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
+    text(clipboard, @"Up to 100 text or image clips in memory. Turning this off clears them.", 15, 13, 13, NO).textColor = NSColor.secondaryLabelColor;
     text(body, self.conflicts.length ? [@"Window shortcuts unavailable   " stringByAppendingString:self.conflicts] : @"", 28, 11, 12, NO).textColor = NSColor.systemOrangeColor;
     [self.window center];
 }

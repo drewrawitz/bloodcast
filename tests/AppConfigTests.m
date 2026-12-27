@@ -1,0 +1,48 @@
+#import "../AppConfig.h"
+
+@interface AppConfig (Tests)
++ (NSArray<NSString *> *)parseAliases:(NSString *)input;
+- (instancetype)initWithFile:(NSURL *)file;
+- (BOOL)saveValue:(id)value key:(NSString *)key identifier:(NSString *)identifier error:(NSError **)error;
+@end
+
+int main(void) {
+    @autoreleasepool {
+        NSFileManager *fs = NSFileManager.defaultManager;
+        NSURL *root = [fs.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        NSURL *config = [root URLByAppendingPathComponent:@"bloodcast/config.json"];
+        NSString *mail = @"com.example.Mimestream";
+        NSArray *aliases = @[@"mail", @"email"];
+        NSCAssert([[AppConfig parseAliases:@"mail,  email ,Mail,,"] isEqual:aliases], @"alias normalization");
+        NSCAssert([AppConfig parseAliases:@"   ,  "].count == 0, @"empty aliases should clear");
+        NSError *error = nil;
+        AppConfig *store = [[AppConfig alloc] initWithFile:config];
+        NSCAssert(![fs fileExistsAtPath:config.path], @"startup should be read-only");
+        NSCAssert([store saveValue:aliases key:@"aliases" identifier:mail error:&error], @"%@", error);
+        AppConfig *reopened = [[AppConfig alloc] initWithFile:config];
+        NSCAssert([[reopened aliasesFor:mail] isEqual:aliases], @"aliases did not persist");
+
+        NSURL *link = [root URLByAppendingPathComponent:@"symlink.json"];
+        NSCAssert([fs createSymbolicLinkAtPath:link.path withDestinationPath:@"bloodcast/config.json" error:&error], @"%@", error);
+        store = [[AppConfig alloc] initWithFile:link];
+        NSDictionary *edited = @{@"apps": @{mail: @{@"aliases": aliases, @"extra": @YES}}, @"untouched": @1};
+        NSData *contents = [NSJSONSerialization dataWithJSONObject:edited options:0 error:&error];
+        NSCAssert([contents writeToURL:config options:NSDataWritingAtomic error:&error], @"%@", error);
+        NSCAssert([store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"%@", error);
+        NSCAssert([fs destinationOfSymbolicLinkAtPath:link.path error:&error], @"symlink was lost");
+        [reopened reload];
+        NSCAssert([reopened isHidden:mail], @"target not updated");
+        NSCAssert([store saveValue:nil key:@"hidden" identifier:mail error:&error], @"%@", error);
+        NSDictionary *actual = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:config] options:0 error:&error];
+        NSCAssert([actual isEqual:edited], @"unrelated edits lost");
+        for (NSString *invalid in @[@"{", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
+            NSCAssert([invalid writeToURL:config atomically:YES encoding:NSUTF8StringEncoding error:&error], @"%@", error);
+            NSCAssert(![store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"invalid config was overwritten");
+            NSCAssert([[store aliasesFor:mail] isEqual:aliases], @"last good config unavailable");
+            NSCAssert([[NSString stringWithContentsOfURL:config encoding:NSUTF8StringEncoding error:nil] isEqual:invalid],
+                      @"invalid file not preserved");
+        }
+        NSCAssert([fs removeItemAtURL:root error:&error], @"%@", error);
+    }
+    return 0;
+}

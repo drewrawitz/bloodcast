@@ -7,6 +7,7 @@
 @property(copy) BOOL (^historyEnabled)(void);
 @property(copy) void (^toggleHistory)(void);
 @property(copy) void (^refreshApps)(void);
+@property(copy) void (^manageApps)(void);
 @property(readonly) BOOL recording;
 - (void)stopRecording;
 - (void)show;

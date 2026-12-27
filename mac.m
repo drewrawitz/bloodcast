@@ -1,4 +1,7 @@
 #import "Settings.h"
+#import "Toast.h"
+#import "AppConfig.h"
+#import "Clipboard.h"
 #import <Carbon/Carbon.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 
@@ -12,6 +15,36 @@ static NSString *fold(NSString *s) {
     return [s.lowercaseString stringByFoldingWithOptions:NSDiacriticInsensitiveSearch
                                                  locale:NSLocale.currentLocale];
 }
+
+static NSColor *accent(void) {
+    return [NSColor colorWithSRGBRed:1 green:0.29 blue:0.33 alpha:1];
+}
+
+// Use the same inset for placeholder, text and the field editor.
+@interface DurationCell : NSTextFieldCell
+@end
+@implementation DurationCell
+- (NSRect)drawingRectForBounds:(NSRect)bounds {
+    NSRect rect = [super drawingRectForBounds:bounds];
+    CGFloat line = ceil(self.font.ascender - self.font.descender + self.font.leading);
+    rect.origin.y = round(NSMidY(bounds) - line / 2);
+    rect.size.height = line;
+    return rect;
+}
+@end
+
+@interface ResultsTable : NSTableView
+@property(copy) NSMenu *(^contextMenu)(NSInteger);
+@end
+@implementation ResultsTable
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    NSInteger row = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+    if (row < 0) return nil;
+    NSMenu *menu = self.contextMenu(row);
+    if (menu) [self selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
+    return menu;
+}
+@end
 
 @interface Panel : NSPanel
 @end
@@ -31,6 +64,8 @@ static NSString *fold(NSString *s) {
 @interface Entry : NSObject
 @property(copy) NSString *title, *detail, *symbol, *key;
 @property NSURL *url;
+@property(copy) NSString *appID;
+@property NSImage *thumbnail;
 @property(copy) void (^action)(void);
 @property uint64_t score;
 @property BOOL keepOpen;
@@ -66,6 +101,7 @@ static NSArray<Entry *> *applications(void) {
             if (apps[name] || [name isEqual:@"Bloodcast"]) continue;
             Entry *e = entry(name, @"Application", nil, nil);
             e.url = url;
+            e.appID = [AppConfig identifierForURL:url];
             apps[name] = e;
         }
     }
@@ -147,10 +183,11 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
                                NSTableViewDataSource, NSWindowDelegate>
 @property Panel *panel;
 @property NSTextField *search, *footer, *hint, *empty;
-@property NSTableView *table;
+@property ResultsTable *table;
+@property AppConfig *config;
 @property NSStatusItem *status;
 @property NSArray<Entry *> *apps, *rows;
-@property NSMutableArray<NSString *> *history;
+@property ClipboardHistory *history;
 @property NSTimer *poll, *timer;
 @property NSInteger change;
 @property BOOL clips;
@@ -185,9 +222,12 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 
 @implementation Launcher
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    self.history = [NSMutableArray array];
+    self.history = [ClipboardHistory new];
     self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    self.status.button.image = icon(@"bolt.circle");
+    NSImage *mark = [NSApp.applicationIconImage copy];
+    mark.size = NSMakeSize(22, 22);
+    mark.template = NO;
+    self.status.button.image = mark;
     self.status.button.target = self;
     self.status.button.action = @selector(statusClick);
     [self.status.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
@@ -206,6 +246,12 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.settings = [Settings new];
     self.settings.conflicts = [busy componentsJoinedByString:@"  "];
     __weak Launcher *owner = self;
+    self.config = [AppConfig new];
+    self.config.changed = ^(NSString *message) {
+        if (owner.panel.visible) [owner refresh];
+        showToast(message);
+    };
+    self.settings.manageApps = ^{ [owner.config manage]; };
     self.settings.changed = ^{ [owner updateTooltip]; };
     self.settings.historyEnabled = ^BOOL{ return owner.poll != nil; };
     self.settings.toggleHistory = ^{ [owner toggleHistory]; };
@@ -220,8 +266,21 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 }
 
 - (void)statusClick {
-    if (NSApp.currentEvent.type == NSEventTypeRightMouseUp) [self showSettings];
-    else [self toggle];
+    if (NSApp.currentEvent.type != NSEventTypeRightMouseUp &&
+        !(NSApp.currentEvent.modifierFlags & NSEventModifierFlagControl)) {
+        [self toggle];
+        return;
+    }
+    [self.panel orderOut:nil];
+    NSMenu *menu = [NSMenu new];
+    [menu addItemWithTitle:@"Show Bloodcast" action:@selector(toggle) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Settings…" action:@selector(showSettings) keyEquivalent:@","].target = self;
+    if (self.assertion)
+        [menu addItemWithTitle:@"Decaffeinate" action:@selector(stopAwake) keyEquivalent:@""].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Quit Bloodcast" action:@selector(terminate:) keyEquivalent:@"q"].target = NSApp;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSMaxY(self.status.button.bounds))
+                           inView:self.status.button];
 }
 
 - (void)showSettings {
@@ -264,12 +323,16 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [body addSubview:self.search];
     self.cup = [NSImageView imageViewWithImage:icon(@"cup.and.saucer.fill")];
     self.cup.frame = NSMakeRect(298, 402, 24, 24);
-    self.cup.contentTintColor = NSColor.systemOrangeColor;
+    self.cup.contentTintColor = accent();
     self.cup.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium];
     [body addSubview:self.cup];
     NSMutableArray *fields = [NSMutableArray array];
     for (NSString *name in @[@"Hours", @"Minutes", @"Seconds"]) {
         NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(334 + 104 * fields.count, 399, 97, 30)];
+        field.cell = [[DurationCell alloc] initTextCell:@""];
+        field.editable = YES;
+        field.bezeled = YES;
+        field.usesSingleLineMode = YES;
         field.placeholderString = name;
         field.bezelStyle = NSTextFieldRoundedBezel;
         field.font = [NSFont systemFontOfSize:16];
@@ -290,7 +353,12 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     scroll.drawsBackground = NO;
     scroll.hasVerticalScroller = YES;
     scroll.scrollerStyle = NSScrollerStyleOverlay;
-    self.table = [[NSTableView alloc] initWithFrame:scroll.bounds];
+    self.table = [[ResultsTable alloc] initWithFrame:scroll.bounds];
+    __weak Launcher *owner = self;
+    self.table.contextMenu = ^NSMenu *(NSInteger row) {
+        NSURL *url = owner.rows[row].url;
+        return url ? [owner.config menuForURL:url] : nil;
+    };
     self.table.headerView = nil;
     self.table.style = NSTableViewStylePlain;
     self.table.backgroundColor = NSColor.clearColor;
@@ -308,7 +376,10 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.empty = label(NSMakeRect(20, 200, 620, 22), 16, NSFontWeightMedium, NSColor.secondaryLabelColor);
     self.empty.alignment = NSTextAlignmentCenter;
     [body addSubview:self.empty];
-    self.footer = label(NSMakeRect(21, 11, 390, 18), 13, NSFontWeightMedium, NSColor.secondaryLabelColor);
+    NSImageView *brand = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    brand.frame = NSMakeRect(17, 8, 24, 24);
+    [body addSubview:brand];
+    self.footer = label(NSMakeRect(45, 11, 363, 18), 13, NSFontWeightMedium, NSColor.secondaryLabelColor);
     self.hint = label(NSMakeRect(410, 11, 228, 18), 13, NSFontWeightMedium, NSColor.secondaryLabelColor);
     self.hint.alignment = NSTextAlignmentRight;
     [body addSubview:self.footer];
@@ -322,6 +393,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)toggle {
     if (self.panel.visible) { [self.panel orderOut:nil]; return; }
     [self resetInterval];
+    [self.config reload];
     self.target = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     self.clips = NO;
     self.search.stringValue = @"";
@@ -338,26 +410,34 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 
 - (void)windowDidResignKey:(NSNotification *)notification {
     [self.panel orderOut:nil];
+    if (self.clips) {
+        self.rows = @[];
+        [self.table reloadData];
+    }
 }
 
 - (void)copyText:(NSString *)text {
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     [board clearContents];
-    [board setString:text forType:NSPasteboardTypeString];
+    showToast([board setString:text forType:NSPasteboardTypeString] ? @"Copied to clipboard" : @"Couldn’t copy result");
 }
 
-- (void)stopAwake {
+- (void)releaseAssertion {
     [self.timer invalidate];
     self.timer = nil;
     if (self.assertion) IOPMAssertionRelease(self.assertion);
     self.assertion = 0;
-    self.status.button.image = icon(@"bolt.circle");
     [self updateTooltip];
     if (self.panel.visible) [self refresh];
 }
 
+- (void)stopAwake {
+    [self releaseAssertion];
+    showToast(@"Decaffeinated");
+}
+
 - (void)awake:(uint64_t)seconds {
-    [self stopAwake];
+    [self releaseAssertion];
     IOPMAssertionID token;
     if (IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
         kIOPMAssertionLevelOn, CFSTR("Bloodcast Caffeinate"), &token) != kIOReturnSuccess) {
@@ -365,30 +445,24 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
         return;
     }
     self.assertion = token;
-    self.status.button.image = icon(@"cup.and.saucer.fill");
     self.status.button.toolTip = @"Caffeinated indefinitely";
     if (seconds) {
         self.timer = [NSTimer scheduledTimerWithTimeInterval:seconds repeats:NO block:^(__unused NSTimer *timer) {
-            [self stopAwake];
+            [self releaseAssertion];
+            showToast(@"Caffeinate timer finished");
         }];
         self.status.button.toolTip = [@"Caffeinated until " stringByAppendingString:
             [NSDateFormatter localizedStringFromDate:self.timer.fireDate dateStyle:NSDateFormatterShortStyle
                                            timeStyle:NSDateFormatterShortStyle]];
     }
+    showToast(self.status.button.toolTip);
 }
 
 - (void)capture {
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     if (board.changeCount == self.change) return;
     self.change = board.changeCount;
-    for (NSString *type in @[@"org.nspasteboard.ConcealedType", @"org.nspasteboard.TransientType",
-                             @"org.nspasteboard.AutoGeneratedType", @"com.agilebits.onepassword"])
-        if ([board.types containsObject:type]) return;
-    NSString *s = [board stringForType:NSPasteboardTypeString];
-    if (!s.length || s.length > 65536 || board.changeCount != self.change) return;
-    [self.history removeObject:s];
-    [self.history insertObject:s atIndex:0];
-    if (self.history.count > 100) [self.history removeLastObject];
+    if (![self.history captureFrom:board]) return;
     if (self.clips && self.panel.visible) [self refresh];
 }
 
@@ -396,7 +470,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (self.poll) {
         [self.poll invalidate];
         self.poll = nil;
-        [self.history removeAllObjects];
+        [self.history clear];
     } else {
         self.change = NSPasteboard.generalPasteboard.changeCount;
         self.poll = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *timer) {
@@ -431,7 +505,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (!self.search.stringValue.length) return items;
     if (self.poll) {
         [items addObject:entry(@"Clear Clipboard History", @"Forget all entries", @"trash", ^{
-            [owner.history removeAllObjects];
+            [owner.history clear];
+            showToast(@"Clipboard history cleared");
         })];
         [items addObject:entry(@"Disable Clipboard History", @"Stop and clear", @"clipboard", ^{
             [owner toggleHistory];
@@ -493,25 +568,38 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     NSMutableArray<Entry *> *results = [NSMutableArray array];
     if (self.clips) {
         if (!self.poll) {
-            [results addObject:entry(@"Enable Clipboard History", @"Text only · until quit", @"clipboard", ^{
+            [results addObject:entry(@"Enable Clipboard History", @"Text and images · until quit", @"clipboard", ^{
                 [owner toggleHistory];
                 [owner refresh];
             })];
         }
         results.firstObject.keepOpen = YES;
-        for (NSString *text in self.history) {
-            if (query.length && ![fold(text) containsString:query]) continue;
-            [results addObject:entry([text stringByReplacingOccurrencesOfString:@"\n" withString:@" "],
-                @"Copy", @"doc.on.clipboard", ^{ [owner copyText:text]; })];
+        for (Clip *clip in self.history.items) {
+            if (query.length && ![clip matches:query]) continue;
+            Entry *result = entry(clip.title, @"Copy", @"doc.on.clipboard", ^{
+                BOOL copied = [clip writeTo:NSPasteboard.generalPasteboard];
+                showToast(copied ? (clip.thumbnail ? @"Image copied" : @"Text copied") : @"Couldn’t copy clip");
+            });
+            result.thumbnail = clip.thumbnail;
+            [results addObject:result];
         }
-        self.empty.stringValue = self.history.count ? @"No matching clips" : @"Newly copied text will appear here";
+        self.empty.stringValue = self.history.items.count ? @"No matching clips" : @"Newly copied text and images will appear here";
     } else {
         self.empty.stringValue = @"No matching apps or commands";
         const char *q = query.UTF8String;
         size_t length = strlen(q);
         for (Entry *e in [[self commands] arrayByAddingObjectsFromArray:self.apps]) {
+            if (e.appID && [self.config isHidden:e.appID]) continue;
             const char *key = e.key.UTF8String;
             e.score = bc_rank(key, strlen(key), q, length);
+            if (e.appID && length) {
+                for (NSString *alias in [self.config aliasesFor:e.appID]) {
+                    NSString *normalized = fold(alias);
+                    const char *bytes = normalized.UTF8String;
+                    uint64_t rank = [normalized isEqual:query] ? UINT64_MAX : bc_rank(bytes, strlen(bytes), q, length);
+                    e.score = MAX(e.score, rank);
+                }
+            }
             if (e.score) [results addObject:e];
         }
         if (length) [results sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(Entry *a, Entry *b) {
@@ -571,13 +659,13 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     Entry *e = self.rows[row];
     NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, column.width, 46)];
-    NSImage *image = e.url ? [NSWorkspace.sharedWorkspace iconForFile:e.url.path] : icon(e.symbol);
+    NSImage *image = e.url ? [NSWorkspace.sharedWorkspace iconForFile:e.url.path] : (e.thumbnail ?: icon(e.symbol));
     NSImageView *view = [NSImageView imageViewWithImage:image ?: icon(@"rectangle")];
     view.frame = NSMakeRect(12, 9, 28, 28);
     view.imageScaling = NSImageScaleProportionallyUpOrDown;
-    if (!e.url) {
+    if (!e.url && !e.thumbnail) {
         view.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:19 weight:NSFontWeightMedium];
-        view.contentTintColor = NSColor.systemMintColor;
+        view.contentTintColor = accent();
     }
     [cell addSubview:view];
     NSTextField *detail = label(NSMakeRect(414, 14, 210, 18), 13, NSFontWeightRegular, NSColor.secondaryLabelColor);

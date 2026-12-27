@@ -5,10 +5,10 @@ Package {
     ffi: Ffi {
         symbols: ["bc_*"]
         macos: Link {
-            c_sources: ["mac.m", "Settings.m"]
+            c_sources: ["mac.m", "Settings.m", "Toast.m", "Clipboard.m", "AppConfig.m"]
             include_dirs: ["."]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "Carbon", "ApplicationServices", "IOKit"]
+            frameworks: ["AppKit", "Carbon", "ApplicationServices", "IOKit", "ImageIO"]
         }
     }
 }

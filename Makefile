@@ -1,6 +1,6 @@
 APP := build/Bloodcast.app
 
-.PHONY: app run test
+.PHONY: app run test test-clipboard
 app: build/Bloodcast.icns
 	blood build
 	mkdir -p $(APP)/Contents/MacOS
@@ -18,7 +18,15 @@ test:
 	blood test
 	blood check
 	blood lint
-	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Settings.m
+	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Settings.m AppConfig.m Clipboard.m Toast.m
+	mkdir -p build
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit AppConfig.m tests/AppConfigTests.m -o build/AppConfigTests
+	build/AppConfigTests
+
+test-clipboard:
+	mkdir -p build
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework ImageIO Clipboard.m tests/ClipboardTests.m -o build/ClipboardTests
+	build/ClipboardTests
 
 build/Bloodcast.icns: resources/Bloodcast.png
 	mkdir -p build/Bloodcast.iconset

@@ -1,0 +1,208 @@
+#import "AppConfig.h"
+
+@interface AppConfig ()
+@property NSURL *file;
+@property NSDictionary *document;
+@end
+
+@implementation AppConfig
+- (instancetype)init {
+    NSString *root = NSProcessInfo.processInfo.environment[@"XDG_CONFIG_HOME"];
+    if (!root.isAbsolutePath) root = [NSHomeDirectory() stringByAppendingPathComponent:@".config"];
+    return [self initWithFile:[NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"bloodcast/config.json"]]];
+}
+
+- (instancetype)initWithFile:(NSURL *)file {
+    if ((self = [super init])) {
+        _file = file;
+        [self reload];
+    }
+    return self;
+}
+
++ (NSString *)identifierForURL:(NSURL *)url {
+    NSString *bundleID = [NSBundle bundleWithURL:url].bundleIdentifier;
+    return bundleID.length ? bundleID : url.lastPathComponent;
+}
+
+- (BOOL)isHidden:(NSString *)identifier {
+    return identifier && [self.document[@"apps"][identifier][@"hidden"] boolValue];
+}
+
+- (NSArray<NSString *> *)aliasesFor:(NSString *)identifier {
+    return identifier ? self.document[@"apps"][identifier][@"aliases"] ?: @[] : @[];
+}
+
+static BOOL validDocument(id json) {
+    if (![json isKindOfClass:NSDictionary.class]) return NO;
+    NSDictionary *apps = json[@"apps"];
+    if (apps && ![apps isKindOfClass:NSDictionary.class]) return NO;
+    for (NSString *key in apps) {
+        NSDictionary *app = apps[key];
+        if (![app isKindOfClass:NSDictionary.class]) return NO;
+        if (app[@"hidden"] && CFGetTypeID((__bridge CFTypeRef)app[@"hidden"]) != CFBooleanGetTypeID()) return NO;
+        NSArray *aliases = app[@"aliases"];
+        if (aliases && ![aliases isKindOfClass:NSArray.class]) return NO;
+        for (id alias in aliases) if (![alias isKindOfClass:NSString.class]) return NO;
+    }
+    return YES;
+}
+
+// Retain the last good configuration while a dotfiles sync or edit is in progress.
+- (BOOL)readDocument:(NSError **)error {
+    NSData *bytes = [NSData dataWithContentsOfURL:self.file options:0 error:error];
+    if (!bytes) {
+        if (![(*error).domain isEqual:NSCocoaErrorDomain] || (*error).code != NSFileReadNoSuchFileError) return NO;
+        self.document = @{};
+        *error = nil;
+        return YES;
+    }
+    id json = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:error];
+    if (!json) return NO;
+    if (!validDocument(json)) {
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPropertyListReadCorruptError userInfo:@{
+            NSLocalizedDescriptionKey: @"Expected an apps object with optional aliases (array of strings) and hidden (boolean) per application."
+        }];
+        return NO;
+    }
+    self.document = json;
+    return YES;
+}
+
+- (void)reload {
+    NSError *error = nil;
+    if (![self readDocument:&error]) NSLog(@"Bloodcast config: %@", error.localizedDescription);
+}
+
+// Merge only the changed field with the latest file, preserving unknown keys and other machines' apps.
+- (BOOL)saveValue:(id)value key:(NSString *)key identifier:(NSString *)identifier error:(NSError **)error {
+    if (![self readDocument:error]) return NO;
+    NSMutableDictionary *json = self.document.mutableCopy;
+    NSMutableDictionary *apps = [json[@"apps"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (identifier) {
+        NSMutableDictionary *app = [apps[identifier] mutableCopy] ?: [NSMutableDictionary dictionary];
+        app[key] = value;
+        apps[identifier] = app.count ? app : nil;
+    }
+    json[@"apps"] = apps;
+    NSMutableData *data = [[NSJSONSerialization dataWithJSONObject:json
+        options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes
+        error:error] mutableCopy];
+    if (!data) return NO;
+    [data appendBytes:"\n" length:1];
+    NSFileManager *fs = NSFileManager.defaultManager;
+    if (![fs createDirectoryAtURL:self.file.URLByDeletingLastPathComponent withIntermediateDirectories:YES
+                       attributes:nil error:error]) return NO;
+    // An atomic replacement at a symlink would sever the link to the dotfiles checkout.
+    NSURL *target = self.file.URLByResolvingSymlinksInPath;
+    if ([fs destinationOfSymbolicLinkAtPath:target.path error:nil]) {
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:@{
+            NSLocalizedDescriptionKey: @"The configuration symlink could not be resolved. Check its destination."
+        }];
+        return NO;
+    }
+    if (![data writeToURL:target options:NSDataWritingAtomic error:error]) return NO;
+    self.document = json;
+    return YES;
+}
+
+- (void)report:(NSError *)error {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Couldn’t update Bloodcast configuration";
+    alert.informativeText = [NSString stringWithFormat:@"%@\n\n%@", error.localizedDescription, self.file.path];
+    [NSApp activate];
+    [alert runModal];
+}
+
+- (void)update:(id)value key:(NSString *)key identifier:(NSString *)identifier message:(NSString *)message {
+    NSError *error = nil;
+    if (![self saveValue:value key:key identifier:identifier error:&error]) [self report:error];
+    else if (self.changed) self.changed(message);
+}
+
++ (NSArray<NSString *> *)parseAliases:(NSString *)input {
+    NSMutableArray *aliases = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSString *part in [input componentsSeparatedByString:@","]) {
+        NSString *alias = [part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!alias.length || [seen containsObject:alias.lowercaseString]) continue;
+        [aliases addObject:alias];
+        [seen addObject:alias.lowercaseString];
+    }
+    return aliases;
+}
+
+- (void)editAliases:(NSMenuItem *)item {
+    NSURL *url = item.representedObject;
+    NSString *identifier = [AppConfig identifierForURL:url];
+    NSError *error = nil;
+    if (![self readDocument:&error]) { [self report:error]; return; }
+    NSAlert *alert = [NSAlert new];
+    alert.icon = [NSWorkspace.sharedWorkspace iconForFile:url.path];
+    alert.messageText = [@"Aliases for " stringByAppendingString:url.lastPathComponent.stringByDeletingPathExtension];
+    alert.informativeText = @"Separate aliases with commas. Leave blank to remove them.";
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 330, 26)];
+    field.placeholderString = @"mail, email";
+    field.stringValue = [[self aliasesFor:identifier] componentsJoinedByString:@", "];
+    field.usesSingleLineMode = YES;
+    [field setAccessibilityLabel:@"Application aliases"];
+    alert.accessoryView = field;
+    [alert addButtonWithTitle:@"Save"];
+    [alert addButtonWithTitle:@"Cancel"];
+    alert.window.initialFirstResponder = field;
+    [NSApp activate];
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+    NSArray *aliases = [AppConfig parseAliases:field.stringValue];
+    [self update:aliases.count ? aliases : nil key:@"aliases" identifier:identifier
+         message:aliases.count ? @"Aliases saved" : @"Aliases removed"];
+}
+
+- (void)hide:(NSMenuItem *)item {
+    [self update:@YES key:@"hidden" identifier:item.representedObject message:@"Hidden from search"];
+}
+
+- (void)restore:(NSMenuItem *)item {
+    [self update:nil key:@"hidden" identifier:item.representedObject message:@"Restored to search"];
+}
+
+- (void)reveal:(NSMenuItem *)item {
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager fileExistsAtPath:self.file.path] &&
+        ![self saveValue:nil key:nil identifier:nil error:&error]) {
+        [self report:error];
+        return;
+    }
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[self.file]];
+}
+
+- (void)addItem:(NSString *)title menu:(NSMenu *)menu action:(SEL)action object:(id)object {
+    NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = object;
+}
+
+- (NSMenu *)menuForURL:(NSURL *)url {
+    NSMenu *menu = [NSMenu new];
+    if (url) {
+        [self addItem:@"Edit Aliases…" menu:menu action:@selector(editAliases:) object:url];
+        [self addItem:@"Hide from Search" menu:menu action:@selector(hide:) object:[AppConfig identifierForURL:url]];
+        [menu addItem:NSMenuItem.separatorItem];
+    }
+    NSMenu *hidden = [NSMenu new];
+    for (NSString *identifier in [[self.document[@"apps"] allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![self isHidden:identifier]) continue;
+        NSURL *app = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:identifier];
+        [self addItem:app.lastPathComponent.stringByDeletingPathExtension ?: identifier
+                 menu:hidden action:@selector(restore:) object:identifier];
+    }
+    if (hidden.numberOfItems)
+        [menu addItemWithTitle:@"Restore Hidden App" action:nil keyEquivalent:@""].submenu = hidden;
+    [self addItem:@"Reveal Configuration in Finder" menu:menu action:@selector(reveal:) object:nil];
+    return menu;
+}
+
+- (void)manage {
+    [self reload];
+    [[self menuForURL:nil] popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+}
+@end
