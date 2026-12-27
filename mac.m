@@ -151,17 +151,18 @@ static void alert(NSString *title, NSString *info) {
     [a runModal];
 }
 
-static Entry *systemCommand(NSString *title, NSString *symbol, AEEventID dialog) {
-    return entry(title, @"Confirm in macOS", symbol, ^{
+static Entry *systemCommand(NSString *title, NSString *symbol, AEEventID eventID) {
+    NSString *detail = eventID == kAESleep ? @"Sleep immediately" : @"Confirm in macOS";
+    return entry(title, detail, symbol, ^{
         ProcessSerialNumber system = {0, kSystemProcess};
         NSAppleEventDescriptor *target = [NSAppleEventDescriptor
             descriptorWithDescriptorType:typeProcessSerialNumber bytes:&system length:sizeof(system)];
         NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass
-            eventID:dialog targetDescriptor:target returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+            eventID:eventID targetDescriptor:target returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
         NSError *error = nil;
         [event sendEventWithOptions:NSAppleEventSendNoReply | NSAppleEventSendCanInteract
                             timeout:kAEDefaultTimeout error:&error];
-        if (error) alert([@"Couldn’t open " stringByAppendingString:title], error.localizedDescription);
+        if (error) alert([@"Couldn’t request " stringByAppendingString:title], error.localizedDescription);
     });
 }
 
@@ -646,7 +647,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     for (NSUInteger i = 0; i < symbols.count; i++)
         [items addObject:entry([Shortcut titleFor:i + FirstThird], [self.settings shortcutLabel:i + FirstThird], symbols[i], ^{ placeWindow(owner.target, i); })];
     if (!query.length) return items;
-    // Request the same confirmation dialogs as the Apple menu, never immediate session changes.
+    [items addObject:systemCommand(@"Sleep", @"moon.fill", kAESleep)];
     [items addObject:systemCommand(@"Restart", @"arrow.clockwise", kAEShowRestartDialog)];
     [items addObject:systemCommand(@"Shut Down", @"power", kAEShowShutdownDialog)];
     [items addObject:systemCommand(@"Log Out", @"rectangle.portrait.and.arrow.right", kAELogOut)];
