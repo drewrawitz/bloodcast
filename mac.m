@@ -19,6 +19,18 @@ static NSString *fold(NSString *s) {
                                                  locale:NSLocale.currentLocale];
 }
 
+// Group the integer digits without rounding the clipboard value a second time.
+static NSString *calculatorTitle(NSString *answer) {
+    NSRange point = [answer rangeOfString:@"."];
+    NSInteger end = point.location == NSNotFound ? answer.length : point.location;
+    NSInteger start = [answer hasPrefix:@"-"] ? 1 : 0;
+    if (end - start <= 3 || [answer containsString:@"e"]) return answer;
+
+    NSMutableString *title = [answer mutableCopy];
+    for (NSInteger i = end - 3; i > start; i -= 3) [title insertString:@"," atIndex:i];
+    return title;
+}
+
 static NSColor *accent(void) {
     return [NSColor colorWithSRGBRed:1 green:0.29 blue:0.33 alpha:1];
 }
@@ -861,7 +873,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         double value;
         if (bc_calculate(q, length, &value, 1)) {
             NSString *answer = [NSString stringWithFormat:@"%.14g", value];
-            [results insertObject:entry(answer, @"Copy result", @"equal.circle", ^{
+            [results insertObject:entry(calculatorTitle(answer), @"Copy result", @"equal.circle", ^{
                 [owner copyText:answer concealed:NO paste:NO];
             }) atIndex:0];
         }
