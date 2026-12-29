@@ -70,6 +70,8 @@ The installer builds and signs in a temporary directory before switching. It ref
 | <kbd>⌘ K</kbd> | Open the selected app’s actions, including aliases and visibility. |
 | <kbd>⌘ Return</kbd> | Reveal the selected app in Finder. |
 | `(85 + 15) * 20%` | See `20` and press Return to copy it. |
+| `emoji` | Press Return to browse and search the emoji grid. |
+| `:fire` | Press Return to copy 🔥 directly. |
 | `caf 45m` | Keep the display awake for 45 minutes. |
 | `sleep` | Press Return to put your Mac to sleep immediately, without a confirmation dialog. |
 | `restart`, `shut down`, or `log out` | Press Return to open the macOS confirmation dialog. Press Escape to cancel. |
@@ -82,6 +84,14 @@ The installer builds and signs in a temporary directory before switching. It ref
 Bloodcast watches your Applications folders for installs, renames, and removals. If an app is missing, run **Refresh Applications**.
 
 Exact aliases come first, followed by exact names, name prefixes, word prefixes, substrings, and finally letters matched in order with gaps. Within each partial match type, apps you open frequently or recently through Bloodcast get a small boost. Each launch loses half its weight every week. Bloodcast saves a score and timestamp per app locally on this Mac. It never saves your searches.
+
+### Pick an emoji
+
+Type `emoji` and press Return. Search by name, keyword or shortcode, then use the arrow keys to move around the grid. Return or a click copies the selected emoji and closes Bloodcast. ⌘ Return pastes into the previous app using the same Accessibility permission as clipboard history. Press ⌘ P to pin or unpin a favorite, or ⌘ K or right-click for actions. Escape restores the previous search.
+
+For a shortcut from Home, type `:fire`, `:thumbs_up:`, `:+1` or `emoji tears joy` and press Return. Escape clears an inline search. These shortcuts only work inside Bloodcast. Existing quicklinks and exact aliases take priority.
+
+Search works offline with the [bundled emoji catalog](resources/emoji-license.txt). Try `lgtm`, `shipit`, `flag us` or `thumbs up medium skin tone`. Bloodcast shows emoji supported by your Mac. Favorites and recent picks stay on this Mac and work with clipboard history turned off.
 
 ### Keep your Mac awake
 
@@ -241,6 +251,7 @@ Use the app's bundle identifier as its key, or the app filename if there's no id
 
 ```sh
 make test            # Blood tests, checks, lint, config, login items, indexing and ranking
+make test-emoji      # Exercise the picker in a temporary panel with a private pasteboard
 make test-clipboard  # Image and text round trips on a private macOS pasteboard
 make app             # Build the app without launching it
 ```

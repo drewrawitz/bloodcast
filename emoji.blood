@@ -1,0 +1,32 @@
+namespace bloodcast
+
+// A trailing colon is optional. Leave four- and five-digit ports for
+// localhost lookup while keeping numeric emoji codes such as :100.
+@export("bc_emoji_shortcode")
+pub fn emoji_shortcode(query: [u8]) -> u64 {
+    if query.len() < 2 || query[0] != ':' { return 0 }
+    let end = query.len()
+    if query[end - 1] == ':' { end -= 1 }
+    if end <= 1 { return 0 }
+    let digits = true
+    for i in 1..end {
+        let c = query[i]
+        if c >= '0' && c <= '9' { continue }
+        digits = false
+        if (c >= 'a' && c <= 'z') || c == '_' || c == '-' || c == '+' { continue }
+        return 0
+    }
+    if digits && (end == 5 || end == 6) { return 0 }
+    end - 1
+}
+
+test "emoji shortcodes allow aliases but leave ports and ordinary searches alone" {
+    assert emoji_shortcode(":fire") == 4
+    assert emoji_shortcode(":thumbs_up:") == 9
+    assert emoji_shortcode(":+1") == 2 && emoji_shortcode(":-1:") == 2
+    assert emoji_shortcode(":100:") == 3
+    assert emoji_shortcode(":3000") == 0 && emoji_shortcode(":12345") == 0
+    assert emoji_shortcode("::") == 0 && emoji_shortcode(":") == 0
+    assert emoji_shortcode(":fire::") == 0 && emoji_shortcode(":a b") == 0
+    assert emoji_shortcode("emoji") == 0 && emoji_shortcode("gh owner/repo") == 0
+}

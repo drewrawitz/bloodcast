@@ -1,4 +1,5 @@
 #import "AppIndex.h"
+#import "EmojiPicker.h"
 #import "Project.h"
 #import "Settings.h"
 #import "Toast.h"
@@ -8,6 +9,7 @@
 #import <sys/file.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 
+extern uint64_t bc_emoji_shortcode(const char *, size_t);
 extern uint64_t bc_interval(const char *, size_t, const char *, size_t, const char *, size_t);
 extern uint64_t bc_edge(uint64_t, uint64_t);
 extern uint64_t bc_rank(const char *, size_t, const char *, size_t);
@@ -229,7 +231,7 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
 }
 
 typedef NS_ENUM(NSInteger, LauncherPage) {
-    LauncherHome, LauncherClipboard, LauncherSnippets, LauncherProject
+    LauncherHome, LauncherClipboard, LauncherSnippets, LauncherProject, LauncherEmoji
 };
 
 @interface Launcher : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDelegate,
@@ -237,6 +239,9 @@ typedef NS_ENUM(NSInteger, LauncherPage) {
 @property Panel *panel;
 @property NSTextField *search, *footer, *hint, *empty;
 @property ResultsTable *table;
+@property EmojiPicker *emoji;
+@property NSString *emojiParentQuery;
+@property NSInteger emojiParentRow;
 @property AppConfig *config;
 @property AppIndex *index;
 @property NSStatusItem *status;
@@ -315,12 +320,15 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self.index watch:^{ [owner refreshApplications]; }];
     [self refreshApplications];
     if (self.config.showLauncherOnStartup) [self toggle];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [EmojiCatalog shared];
+    });
 }
 
 - (void)refreshApplications {
     self.apps = applications();
     [self.settings applicationsDidChange];
-    if (self.panel.visible && self.page == LauncherHome && self.cup.hidden) [self refreshKeepingSelection];
+    if (self.panel.visible && self.page == LauncherHome && self.cup.hidden && self.emoji.hidden) [self refreshKeepingSelection];
 }
 
 // Background indexing and clipboard changes shouldn't redirect Return.
@@ -467,6 +475,14 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     self.table.action = @selector(choose);
     scroll.documentView = self.table;
     [body addSubview:scroll];
+    self.emoji = [[EmojiPicker alloc] initWithFrame:scroll.frame defaults:NSUserDefaults.standardUserDefaults];
+    self.emoji.hidden = YES;
+    self.emoji.selectionChanged = ^{ [owner updateHint]; };
+    self.emoji.choose = ^(NSString *glyph, BOOL paste) {
+        [owner.panel orderOut:nil];
+        [owner copyText:glyph concealed:NO paste:paste];
+    };
+    [body addSubview:self.emoji];
     self.empty = label(NSMakeRect(20, 200, 620, 22), 16, NSFontWeightMedium, NSColor.secondaryLabelColor);
     self.empty.alignment = NSTextAlignmentCenter;
     [body addSubview:self.empty];
@@ -650,6 +666,13 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     });
     snippets.keepOpen = YES;
     [items addObject:snippets];
+    Entry *emoji = entry(@"Emoji", @"Search and copy", @"face.smiling", ^{
+        owner.emojiParentQuery = owner.search.stringValue;
+        owner.emojiParentRow = owner.table.selectedRow;
+        [owner showPage:LauncherEmoji];
+    });
+    emoji.keepOpen = YES;
+    [items addObject:emoji];
     [self addCaffeinateCommands:items];
     Entry *settings = entry(@"Settings", @"⌘ ,", @"gearshape", ^{ [owner showSettings]; });
     settings.keepOpen = YES; // showSettings dismisses the panel for all entry points.
@@ -784,6 +807,35 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     }
 }
 
+// Explicit shortcuts belong to the user. Only route unclaimed Home queries
+// to the inline picker. Global snippet expansion runs outside Bloodcast.
+- (NSString *)inlineEmojiQuery:(NSString *)query {
+    const char *bytes = query.UTF8String;
+    NSUInteger length = bc_emoji_shortcode(bytes, strlen(bytes));
+    if (!length && ![query hasPrefix:@"emoji "]) return nil;
+    for (NSString *app in self.config.configuredApps) {
+        if ([self.config isHidden:app]) continue;
+        for (NSString *alias in [self.config aliasesFor:app])
+            if ([fold(alias) isEqual:query]) return nil;
+    }
+    for (Project *project in self.projects) {
+        for (NSString *name in [project.aliases arrayByAddingObject:project.name]) {
+            NSString *key = fold(name);
+            if ([query isEqual:key] || [query hasPrefix:[key stringByAppendingString:@" "]]) return nil;
+        }
+    }
+    if (length) return [query substringWithRange:NSMakeRange(1, length)];
+    return [[query substringFromIndex:6] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+}
+
+- (void)setPanelHeight:(CGFloat)height {
+    NSRect frame = self.panel.frame;
+    if (height == NSHeight(frame)) return;
+    frame.origin.y = NSMaxY(frame) - height;
+    frame.size.height = height;
+    [self.panel setFrame:frame display:NO];
+}
+
 - (void)refresh {
     [self closePreview];
     __weak Launcher *owner = self;
@@ -799,9 +851,29 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     NSURL *quicklink = self.page == LauncherHome ? [self.config quicklinkForInput:self.search.stringValue] : nil;
     BOOL timed = !quicklink && self.page == LauncherHome && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
     self.cup.hidden = !timed;
-    self.search.frame = NSMakeRect(58, 397, timed ? 234 : 580, 32);
+    [self.search setFrameSize:NSMakeSize(timed ? 234 : 580, 32)];
     for (NSTextField *field in self.units) field.hidden = !timed;
     if (!timed) [self resetInterval];
+    NSString *emojiQuery = self.page == LauncherEmoji ? query : nil;
+    if (self.page == LauncherHome && !quicklink) emojiQuery = [self inlineEmojiQuery:query];
+    self.table.enclosingScrollView.hidden = emojiQuery != nil;
+    self.emoji.hidden = emojiQuery == nil;
+    if (emojiQuery) {
+        self.rows = @[];
+        [self.table reloadData];
+        self.search.placeholderString = @"Search emoji";
+        CGFloat available = NSMaxY(self.panel.frame) - NSMinY(self.panel.screen.visibleFrame) - 12;
+        [self.emoji filter:emojiQuery];
+        CGFloat height = MAX(450, MIN(558, available));
+        // Keep the picker stable while typing, but fit inline shortcuts to their hits.
+        if (self.page == LauncherHome) height = MIN(height, 128 + MAX(50, self.emoji.resultsHeight));
+        [self setPanelHeight:height];
+        self.empty.stringValue = @"No matching emoji";
+        self.empty.hidden = self.emoji.selected != nil;
+        self.empty.frameOrigin = NSMakePoint(20, NSMidY(self.emoji.frame) - 11);
+        return;
+    }
+    self.empty.frameOrigin = NSMakePoint(20, 200);
     NSMutableArray<Entry *> *results = [NSMutableArray array];
     self.table.rowHeight = self.page == LauncherSnippets ? 53 : 46;
     if (self.page == LauncherProject) {
@@ -898,14 +970,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         [results removeAllObjects];
         [self addTimerResults:results];
     }
-    // Keep the search field anchored when switching to the compact timer.
-    NSRect frame = self.panel.frame;
-    CGFloat height = timed ? 128 + results.count * self.table.rowHeight : 450;
-    if (height != NSHeight(frame)) {
-        frame.origin.y = NSMaxY(frame) - height;
-        frame.size.height = height;
-        [self.panel setFrame:frame display:NO];
-    }
+    [self setPanelHeight:timed ? 128 + results.count * self.table.rowHeight : 450];
     self.rows = results;
     self.empty.hidden = results.count > 0;
     [self.table reloadData];
@@ -926,6 +991,17 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
 - (void)tableViewSelectionDidChange:(NSNotification *)notification { [self updateHint]; }
 
 - (void)updateHint {
+    if (!self.emoji.hidden) {
+        EmojiItem *item = self.emoji.selected;
+        self.footer.frame = NSMakeRect(45, 11, 302, 18);
+        self.footer.stringValue = !item ? @"Emoji" : self.emoji.pinned ?
+            [@"★  " stringByAppendingString:item.name] : item.name;
+        self.hint.frame = NSMakeRect(352, 11, 286, 18);
+        self.hint.stringValue = item ? (self.emoji.pinned ? @"⌘ P  Unpin      ⌘ K  Actions      ↩  Copy" :
+                                                          @"⌘ P  Pin      ⌘ K  Actions      ↩  Copy") : @"esc  Back";
+        return;
+    }
+    self.footer.frame = NSMakeRect(45, 11, 363, 18);
     BOOL clip = self.selectedEntry.clip != nil;
     self.hint.frame = clip ? NSMakeRect(205, 11, 433, 18) : NSMakeRect(410, 11, 228, 18);
     if (clip) {
@@ -1026,6 +1102,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         if (!event.isARepeat) [self showSettings];
         return YES;
     }
+    if (!self.emoji.hidden) return [self.emoji handleCommand:event];
     if (clip && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"c"]) {
         [self useClip:clip paste:NO];
         return YES;
@@ -1189,6 +1266,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
 }
 
 - (void)choose {
+    if (!self.emoji.hidden) { [self.emoji accept:NO]; return; }
     Entry *e = self.selectedEntry;
     if (!e) { NSBeep(); return; }
     if (e.replacement || e.clip) { [self useResult:e paste:e.clip != nil]; return; }
@@ -1206,11 +1284,19 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         [self.panel makeFirstResponder:fields[(i + (selector == @selector(insertTab:) ? 1 : 3)) % 4]];
         return YES;
     }
+    if (!self.emoji.hidden && [self.emoji navigate:selector]) return YES;
     if (selector == @selector(insertNewline:)) [self choose];
     else if (selector == @selector(cancelOperation:)) {
         if (self.preview) [self closePreview];
         else if (control != self.search) {
             [self.panel makeFirstResponder:self.search];
+        } else if (!self.emoji.hidden) {
+            BOOL picker = self.page == LauncherEmoji;
+            self.page = LauncherHome;
+            self.search.stringValue = picker ? self.emojiParentQuery : @"";
+            [self refresh];
+            if (picker && self.emojiParentRow >= 0 && self.emojiParentRow < (NSInteger)self.rows.count)
+                [self selectRow:self.emojiParentRow];
         } else if (self.page != LauncherHome) {
             [self showPage:LauncherHome];
         } else [self.panel orderOut:nil];

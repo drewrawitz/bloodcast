@@ -1,11 +1,11 @@
 APP := build/Bloodcast.app
 
-.PHONY: app run switch switch-installed test test-clipboard
+.PHONY: app run switch switch-installed test test-clipboard test-emoji
 app: build/Bloodcast.icns
 	blood build
 	mkdir -p $(APP)/Contents/MacOS
 	mkdir -p $(APP)/Contents/Resources
-	cp build/Bloodcast.icns $(APP)/Contents/Resources/
+	cp build/Bloodcast.icns resources/emoji.tsv resources/emoji-license.txt $(APP)/Contents/Resources/
 	cp resources/Info.plist $(APP)/Contents/
 	cp bloodcast $(APP)/Contents/MacOS/Bloodcast.new
 	mv -f $(APP)/Contents/MacOS/Bloodcast.new $(APP)/Contents/MacOS/Bloodcast
@@ -33,7 +33,7 @@ test:
 	blood test
 	blood check
 	blood lint
-	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m Project.m Settings.m Snippets.m ConfigListView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
+	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m EmojiPicker.m EmojiCatalog.m Project.m Settings.m Snippets.m ConfigListView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
 	mkdir -p build
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit Shortcut.m AppConfig.m tests/AppConfigTests.m -o build/AppConfigTests
 	build/AppConfigTests
@@ -45,6 +45,14 @@ test:
 	build/LoginItemTests
 	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation AppIndex.m tests/AppIndexTests.m -o build/AppIndexTests
 	build/AppIndexTests
+	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreText EmojiCatalog.m tests/EmojiCatalogTests.m -o build/EmojiCatalogTests
+	build/EmojiCatalogTests
+
+test-emoji:
+	mkdir -p build
+	blood build --emit cdylib -o build/libBloodcast.dylib
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/EmojiPickerTests.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/EmojiPickerTests
+	build/EmojiPickerTests
 
 test-clipboard:
 	mkdir -p build
