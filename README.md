@@ -70,6 +70,7 @@ The installer builds and signs in a temporary directory before switching. It ref
 | <kbd>⌘ K</kbd> | Open the selected app’s actions, including aliases and visibility. |
 | <kbd>⌘ Return</kbd> | Reveal the selected app in Finder. |
 | `(85 + 15) * 20%` | See `20` and press Return to copy it. |
+| `ports`, `:3000`, `port 80` | Browse TCP listeners or inspect an exact port. |
 | `emoji` | Press Return to browse and search the emoji grid. |
 | `:fire` | Press Return to copy 🔥 directly. |
 | `caf 45m` | Keep the display awake for 45 minutes. |
@@ -84,6 +85,16 @@ The installer builds and signs in a temporary directory before switching. It ref
 Bloodcast watches your Applications folders for installs, renames, and removals. If an app is missing, run **Refresh Applications**.
 
 Exact aliases come first, followed by exact names, name prefixes, word prefixes, substrings, and finally letters matched in order with gaps. Within each partial match type, apps you open frequently or recently through Bloodcast get a small boost. Each launch loses half its weight every week. Bloodcast saves a score and timestamp per app locally on this Mac. It never saves your searches.
+
+### Inspect local TCP ports
+
+Type `ports` and press Return to scan once. Filter by port, process, PID or project. Use ↑ and ↓ to select a listener, Return to inspect its addresses, executable, working directory and other ports, and Esc to go back. Press ⌘ R for a fresh scan. macOS can hide processes or socket information, so an empty result doesn’t guarantee a port is free.
+
+From Home, type `:3000` for a four- or five-digit port or `port 80` for any port from 1 to 65535. Bare numbers stay in ordinary search. Short emoji codes such as `:100` and configured shortcuts keep their usual behavior.
+
+Press ⌘ K or right-click a row to copy its address, PID or curl command, or open it as HTTP. Wildcard bindings use loopback for these actions. Only use HTTP with servers that speak it.
+
+For eligible processes you own, **Stop** requests termination (SIGTERM). **Force Stop** immediately ends the process (SIGKILL) and can lose unsaved work. Both require confirmation and affect the whole process, including its other ports. Bloodcast checks the process and sockets again before signaling, then rescans to show whether a listener remains or a supervisor started a replacement.
 
 ### Pick an emoji
 
@@ -188,6 +199,8 @@ Shared snippets live in `config.json` under `"snippets"`, for example `{":hello"
 
 Add `"projectDirectories": ["~/www"]` to `config.json` or `private.json`. Bloodcast combines both lists and checks the immediate, non-hidden children of each directory when you open the launcher. Discovery is off by default.
 
+Choose **Ports** inside a project or type its name or alias followed by `ports`, such as `site ports`. Existing project commands take priority. Bloodcast associates a listener with the deepest discovered project containing its working directory. A localhost URL alone won’t associate a proxy or container with your checkout. Browsing ports runs no project commands and grants no trust.
+
 Commit a `bloodcast.json` at the root of a project along with its executable scripts.
 
 ```json
@@ -251,6 +264,7 @@ Use the app's bundle identifier as its key, or the app filename if there's no id
 
 ```sh
 make test            # Blood tests, checks, lint, config, login items, indexing and ranking
+make test-ports      # Disposable loopback servers and an isolated launcher panel
 make test-emoji      # Exercise the picker in a temporary panel with a private pasteboard
 make test-clipboard  # Image and text round trips on a private macOS pasteboard
 make app             # Build the app without launching it

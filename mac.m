@@ -1,6 +1,6 @@
 #import "AppIndex.h"
 #import "EmojiPicker.h"
-#import "Project.h"
+#import "Ports.h"
 #import "Settings.h"
 #import "Toast.h"
 #import "AppConfig.h"
@@ -9,6 +9,7 @@
 #import <sys/file.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 
+extern uint64_t bc_port_query(const char *, size_t);
 extern uint64_t bc_emoji_shortcode(const char *, size_t);
 extern uint64_t bc_interval(const char *, size_t, const char *, size_t, const char *, size_t);
 extern uint64_t bc_edge(uint64_t, uint64_t);
@@ -99,6 +100,7 @@ static NSColor *accent(void) {
 @property(copy) NSString *appID;
 @property NSImage *thumbnail;
 @property Clip *clip;
+@property TCPListener *listener;
 @property(copy) NSString *replacement;
 @property BOOL privateSnippet;
 @property(copy) void (^action)(void);
@@ -231,7 +233,7 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
 }
 
 typedef NS_ENUM(NSInteger, LauncherPage) {
-    LauncherHome, LauncherClipboard, LauncherSnippets, LauncherProject, LauncherEmoji
+    LauncherHome, LauncherClipboard, LauncherSnippets, LauncherProject, LauncherEmoji, LauncherPorts
 };
 
 @interface Launcher : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDelegate,
@@ -240,8 +242,13 @@ typedef NS_ENUM(NSInteger, LauncherPage) {
 @property NSTextField *search, *footer, *hint, *empty;
 @property ResultsTable *table;
 @property EmojiPicker *emoji;
-@property NSString *emojiParentQuery;
-@property NSInteger emojiParentRow;
+@property NSString *parentQuery;
+@property NSInteger parentRow;
+@property LauncherPage portsParent;
+@property Project *portScope;
+@property NSArray<TCPListener *> *listeners;
+@property NSObject *portRequest;
+@property BOOL scanning, confirmingStop;
 @property AppConfig *config;
 @property AppIndex *index;
 @property NSStatusItem *status;
@@ -328,7 +335,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)refreshApplications {
     self.apps = applications();
     [self.settings applicationsDidChange];
-    if (self.panel.visible && self.page == LauncherHome && self.cup.hidden && self.emoji.hidden) [self refreshKeepingSelection];
+    if (self.panel.visible && self.page == LauncherHome && self.cup.hidden && self.emoji.hidden && !self.portRequest) [self refreshKeepingSelection];
 }
 
 // Background indexing and clipboard changes shouldn't redirect Return.
@@ -520,6 +527,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification {
+    if (self.confirmingStop) return;
+    [self leavePorts];
     [self.countdown invalidate];
     [self closePreview];
     [self.panel orderOut:nil];
@@ -574,6 +583,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 }
 
 - (void)updateCountdown {
+    if (self.portRequest) return;
     NSInteger left = MAX(0, (NSInteger)ceil(self.timer.fireDate.timeIntervalSinceNow));
     NSString *remaining = left >= 3600
         ? [NSString stringWithFormat:@"%ldh %02ldm %02lds", left / 3600, left / 60 % 60, left % 60]
@@ -667,12 +677,13 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     snippets.keepOpen = YES;
     [items addObject:snippets];
     Entry *emoji = entry(@"Emoji", @"Search and copy", @"face.smiling", ^{
-        owner.emojiParentQuery = owner.search.stringValue;
-        owner.emojiParentRow = owner.table.selectedRow;
+        owner.parentQuery = owner.search.stringValue;
+        owner.parentRow = owner.table.selectedRow;
         [owner showPage:LauncherEmoji];
     });
     emoji.keepOpen = YES;
     [items addObject:emoji];
+    [items addObject:[self portsEntry:nil]];
     [self addCaffeinateCommands:items];
     Entry *settings = entry(@"Settings", @"⌘ ,", @"gearshape", ^{ [owner showSettings]; });
     settings.keepOpen = YES; // showSettings dismisses the panel for all entry points.
@@ -772,8 +783,161 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     }
 }
 
+- (Entry *)portsEntry:(Project *)scope {
+    __weak Launcher *owner = self;
+    Entry *item = entry(@"Ports", scope.name ?: @"Listening TCP ports", @"network", ^{
+        owner.parentQuery = owner.search.stringValue;
+        owner.parentRow = owner.table.selectedRow;
+        owner.portsParent = owner.page;
+        owner.portScope = scope;
+        [owner showPage:LauncherPorts];
+    });
+    item.keepOpen = YES;
+    return item;
+}
+
+- (void)leavePorts {
+    self.portRequest = nil;
+    self.listeners = nil;
+    self.portScope = nil;
+    self.scanning = NO;
+}
+
+- (void)scanPortsAfterStopping:(TCPListener *)target force:(BOOL)force {
+    NSObject *request = [NSObject new];
+    self.portRequest = request;
+    self.scanning = YES;
+    NSArray *projects = self.projects;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *error = [target stopWithForce:force];
+        if (target && !error) [NSThread sleepForTimeInterval:1];
+        NSArray *snapshot = [TCPListener scan:projects];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (request != self.portRequest) return;
+            self.scanning = NO;
+            self.listeners = snapshot;
+            [self refresh];
+            if (target) showToast(error ?: [target outcome:snapshot]);
+        });
+    });
+}
+
+- (void)addListeners:(NSMutableArray<Entry *> *)results query:(NSString *)query exact:(int)port {
+    if (!self.portRequest) [self scanPortsAfterStopping:nil force:NO];
+    self.search.placeholderString = self.portScope ?
+        [NSString stringWithFormat:@"%@ · Search ports", self.portScope.name] : @"Search ports, processes, PIDs or projects";
+    self.empty.stringValue = self.scanning ? @"Looking for TCP listeners…" :
+        !self.listeners ? @"Couldn’t scan TCP listeners. Press ⌘R to retry." :
+        port ? [NSString stringWithFormat:@"No visible TCP listener on :%d", port] :
+        query.length ? @"No matching TCP listeners" : @"No visible TCP listeners";
+    for (TCPListener *listener in self.listeners) {
+        if (self.portScope && listener.project != self.portScope) continue;
+        if (port ? listener.port != port : ![listener matches:query]) continue;
+        Entry *item = entry([NSString stringWithFormat:@":%d", listener.port],
+                            [listener.hosts componentsJoinedByString:@", "], nil, nil);
+        item.listener = listener;
+        [results addObject:item];
+    }
+}
+
+- (void)inspectListener:(TCPListener *)listener {
+    if (self.preview) { [self closePreview]; return; }
+    NSScrollView *scroll = self.table.enclosingScrollView;
+    NSScrollView *preview = [[NSScrollView alloc] initWithFrame:scroll.frame];
+    preview.drawsBackground = NO;
+    preview.hasVerticalScroller = YES;
+    preview.scrollerStyle = NSScrollerStyleOverlay;
+    NSView *body = [NSView new];
+    NSArray *names = @[@"Process", @"Executable", @"Project", @"Directory", [NSString stringWithFormat:@"TCP :%d", listener.port], @"All TCP ports"];
+    NSArray *values = @[[NSString stringWithFormat:@"%@   ·   PID %d", listener.process, listener.pid],
+        listener.executable ?: @"Unavailable", listener.project.name ?: @"No matching project",
+        listener.directory ?: @"Unavailable", [listener.hosts componentsJoinedByString:@", "],
+        [listener.ports componentsJoinedByString:@", "]];
+    CGFloat y = 12;
+    for (NSInteger i = names.count - 1; i >= 0; i--) {
+        NSTextField *value = [NSTextField wrappingLabelWithString:values[i]];
+        value.font = [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
+        value.lineBreakMode = NSLineBreakByCharWrapping;
+        CGFloat height = ceil([value.cell cellSizeForBounds:NSMakeRect(0, 0, 460, CGFLOAT_MAX)].height);
+        value.frame = NSMakeRect(150, y, 460, height);
+        [body addSubview:value];
+        NSTextField *key = label(NSMakeRect(14, y + height - 19, 128, 19), 14, NSFontWeightRegular, NSColor.secondaryLabelColor);
+        key.stringValue = names[i];
+        key.alignment = NSTextAlignmentRight;
+        [body addSubview:key];
+        y += height + 30;
+    }
+    body.frame = NSMakeRect(0, 0, 620, y);
+    preview.documentView = body;
+    preview.menu = [self listenerMenu:listener];
+    [body scrollPoint:NSMakePoint(0, y)];
+    scroll.hidden = YES;
+    self.preview = preview;
+    [self.panel.contentView addSubview:preview];
+    [self updateHint];
+}
+
+- (NSMenu *)listenerMenu:(TCPListener *)listener {
+    NSMenu *menu = [NSMenu new];
+    NSArray *titles = @[@"Copy Address", @"Copy PID", @"Copy curl", @"Open as HTTP", @"Stop…", @"Force Stop…"];
+    SEL actions[] = {@selector(copyAddress:), @selector(copyPID:), @selector(copyCurl:),
+                     @selector(openHTTP:), @selector(confirmStop:), @selector(confirmForceStop:)};
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        if (i == 4) {
+            if (!listener.canStop || self.scanning) break;
+            [menu addItem:NSMenuItem.separatorItem];
+        }
+        NSMenuItem *item = [menu addItemWithTitle:titles[i] action:actions[i] keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = listener;
+    }
+    return menu;
+}
+
+- (void)copyAddress:(NSMenuItem *)item { [self copyText:[(TCPListener *)item.representedObject address] concealed:NO paste:NO]; }
+- (void)copyPID:(NSMenuItem *)item {
+    TCPListener *row = item.representedObject;
+    [self copyText:@(row.pid).stringValue concealed:NO paste:NO];
+}
+- (void)copyCurl:(NSMenuItem *)item {
+    NSString *command = [NSString stringWithFormat:@"curl 'http://%@/'", [(TCPListener *)item.representedObject address]];
+    [self copyText:command concealed:NO paste:NO];
+}
+- (void)openHTTP:(NSMenuItem *)item {
+    NSString *url = [@"http://" stringByAppendingString:[(TCPListener *)item.representedObject address]];
+    [self.panel orderOut:nil];
+    if (![NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]]) showToast(@"Couldn’t open address");
+}
+
+- (void)confirmStop:(NSMenuItem *)item { [self confirmListener:item.representedObject force:NO]; }
+- (void)confirmForceStop:(NSMenuItem *)item { [self confirmListener:item.representedObject force:YES]; }
+
+- (void)confirmListener:(TCPListener *)row force:(BOOL)force {
+    if (self.scanning || ![self.listeners containsObject:row] || !row.canStop) return;
+    NSString *verb = force ? @"Force Stop" : @"Stop";
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [NSString stringWithFormat:@"%@ %@ (PID %d)?", verb, row.process, row.pid];
+    alert.informativeText = [NSString stringWithFormat:@"%@\n\n%@ affects the entire process, including TCP ports %@.%@",
+        row.executable, force ? @"SIGKILL" : @"SIGTERM", [row.ports componentsJoinedByString:@", "],
+        force ? @" Unsaved work may be lost." : @""];
+    [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\r";
+    [alert addButtonWithTitle:verb].hasDestructiveAction = YES;
+    self.confirmingStop = YES;
+    alert.window.level = self.panel.level + 1;
+    [NSApp activate];
+    NSModalResponse response = [alert runModal];
+    self.confirmingStop = NO;
+    if (![self.listeners containsObject:row]) return;
+    [self.panel makeKeyAndOrderFront:nil];
+    if (response != NSAlertSecondButtonReturn) return;
+    [self scanPortsAfterStopping:row force:force];
+    [self refresh];
+}
+
 - (void)addCommands:(Project *)project results:(NSMutableArray<Entry *> *)results query:(NSString *)query {
+    BOOL offerPorts = [@"ports" containsString:query] || !query.length;
     for (NSDictionary *cmd in project.commands) {
+        if ([fold(cmd[@"name"]) isEqual:@"ports"]) offerPorts = NO;
         NSString *name = cmd[@"name"];
         if (query.length && ![fold(name) containsString:query]) continue;
         NSString *detail = self.page == LauncherHome ? project.name : (cmd[@"url"] ? @"Open" : @"Run");
@@ -781,6 +945,11 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         Entry *item = entry(name, detail, symbol, ^{ [project performCommand:cmd]; });
         item.score = [item.key hasPrefix:query] ? 1100 : 1050;
         [results addObject:item];
+    }
+    if (offerPorts) {
+        Entry *ports = [self portsEntry:project];
+        ports.score = 1049;
+        [results addObject:ports];
     }
 }
 
@@ -807,23 +976,28 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     }
 }
 
+- (BOOL)claimedQuery:(NSString *)query {
+    for (NSString *app in self.config.configuredApps) {
+        if ([self.config isHidden:app]) continue;
+        for (NSString *alias in [self.config aliasesFor:app])
+            if ([fold(alias) isEqual:query]) return YES;
+    }
+    for (Project *project in self.projects) {
+        for (NSString *name in [project.aliases arrayByAddingObject:project.name]) {
+            NSString *key = fold(name);
+            if ([query isEqual:key] || [query hasPrefix:[key stringByAppendingString:@" "]]) return YES;
+        }
+    }
+    return NO;
+}
+
 // Explicit shortcuts belong to the user. Only route unclaimed Home queries
 // to the inline picker. Global snippet expansion runs outside Bloodcast.
 - (NSString *)inlineEmojiQuery:(NSString *)query {
     const char *bytes = query.UTF8String;
     NSUInteger length = bc_emoji_shortcode(bytes, strlen(bytes));
     if (!length && ![query hasPrefix:@"emoji "]) return nil;
-    for (NSString *app in self.config.configuredApps) {
-        if ([self.config isHidden:app]) continue;
-        for (NSString *alias in [self.config aliasesFor:app])
-            if ([fold(alias) isEqual:query]) return nil;
-    }
-    for (Project *project in self.projects) {
-        for (NSString *name in [project.aliases arrayByAddingObject:project.name]) {
-            NSString *key = fold(name);
-            if ([query isEqual:key] || [query hasPrefix:[key stringByAppendingString:@" "]]) return nil;
-        }
-    }
+    if ([self claimedQuery:query]) return nil;
     if (length) return [query substringWithRange:NSMakeRange(1, length)];
     return [[query substringFromIndex:6] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 }
@@ -849,6 +1023,10 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         }];
     }
     NSURL *quicklink = self.page == LauncherHome ? [self.config quicklinkForInput:self.search.stringValue] : nil;
+    int exactPort = self.page == LauncherHome && !quicklink ? (int)bc_port_query(query.UTF8String, strlen(query.UTF8String)) : 0;
+    if (exactPort && [self claimedQuery:query]) exactPort = 0;
+    BOOL ports = self.page == LauncherPorts || exactPort;
+    if (!ports && self.portRequest) [self leavePorts];
     BOOL timed = !quicklink && self.page == LauncherHome && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
     self.cup.hidden = !timed;
     [self.search setFrameSize:NSMakeSize(timed ? 234 : 580, 32)];
@@ -876,7 +1054,10 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     self.empty.frameOrigin = NSMakePoint(20, 200);
     NSMutableArray<Entry *> *results = [NSMutableArray array];
     self.table.rowHeight = self.page == LauncherSnippets ? 53 : 46;
-    if (self.page == LauncherProject) {
+    TCPListener *selected = self.selectedEntry.listener;
+    if (ports) {
+        [self addListeners:results query:query exact:exactPort];
+    } else if (self.page == LauncherProject) {
         self.search.placeholderString = [@"Search " stringByAppendingString:self.project.name];
         self.footer.stringValue = [self.project.name stringByAppendingString:@"    ·    esc to go back"];
         [self addCommands:self.project results:results query:query];
@@ -974,7 +1155,15 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     self.rows = results;
     self.empty.hidden = results.count > 0;
     [self.table reloadData];
-    if (results.count) [self selectRow:0];
+    if (results.count) {
+        NSUInteger index = NSNotFound;
+        if (ports && selected) {
+            index = [results indexOfObjectPassingTest:^BOOL(Entry *item, __unused NSUInteger i, __unused BOOL *stop) {
+                return [selected sameListener:item.listener];
+            }];
+        }
+        [self selectRow:index == NSNotFound ? 0 : index];
+    }
     [self updateHint];
 }
 
@@ -991,6 +1180,16 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
 - (void)tableViewSelectionDidChange:(NSNotification *)notification { [self updateHint]; }
 
 - (void)updateHint {
+    if (self.portRequest) {
+        TCPListener *row = self.selectedEntry.listener;
+        self.footer.frame = NSMakeRect(45, 11, 286, 18);
+        self.hint.frame = NSMakeRect(335, 11, 303, 18);
+        self.footer.stringValue = self.scanning ? @"Scanning TCP listeners…" :
+            row.directory.stringByAbbreviatingWithTildeInPath ?: self.portScope.name ?: @"Ports";
+        self.hint.stringValue = !row ? @"⌘ R  Refresh      esc  Back" : self.preview ?
+            @"⌘ R  Refresh      ⌘ K  Actions      esc  Back" : @"⌘ R  Refresh      ⌘ K  Actions      ↩  Inspect";
+        return;
+    }
     if (!self.emoji.hidden) {
         EmojiItem *item = self.emoji.selected;
         self.footer.frame = NSMakeRect(45, 11, 302, 18);
@@ -1023,6 +1222,24 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
 - (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     Entry *e = self.rows[row];
     NSView *cell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, column.width, tableView.rowHeight)];
+    if (e.listener) {
+        TCPListener *row = e.listener;
+        NSTextField *port = label(NSMakeRect(12, 12, 82, 22), 16, NSFontWeightSemibold, accent());
+        port.font = [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightSemibold];
+        port.stringValue = e.title;
+        [cell addSubview:port];
+        NSTextField *name = label(NSMakeRect(98, 12, 234, 22), 16, NSFontWeightMedium, NSColor.labelColor);
+        name.stringValue = row.project ? [NSString stringWithFormat:@"%@   ·   %@", row.project.name, row.process] : row.process;
+        [cell addSubview:name];
+        NSTextField *pid = label(NSMakeRect(338, 14, 90, 18), 13, NSFontWeightRegular, NSColor.secondaryLabelColor);
+        pid.stringValue = [NSString stringWithFormat:@"PID %d", row.pid];
+        [cell addSubview:pid];
+        NSTextField *hosts = label(NSMakeRect(430, 14, 194, 18), 13, NSFontWeightRegular, NSColor.secondaryLabelColor);
+        hosts.alignment = NSTextAlignmentRight;
+        hosts.stringValue = e.detail;
+        [cell addSubview:hosts];
+        return cell;
+    }
     NSImage *image = e.url ? [NSWorkspace.sharedWorkspace iconForFile:e.url.path] : (e.thumbnail ?: icon(e.symbol));
     NSImageView *view = [NSImageView imageViewWithImage:image ?: icon(@"rectangle")];
     view.frame = NSMakeRect(12, floor((tableView.rowHeight - 28) / 2), 28, 28);
@@ -1055,6 +1272,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
 - (NSMenu *)actionsForRow:(NSInteger)row {
     if (row < 0 || (NSUInteger)row >= self.rows.count) return nil;
     Entry *result = self.rows[row];
+    if (result.listener) return [self listenerMenu:result.listener];
     if (result.replacement || result.clip) {
         NSMenu *menu = [NSMenu new];
         [menu addItemWithTitle:@"Copy" action:@selector(copyResult:) keyEquivalent:@""];
@@ -1103,6 +1321,13 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         return YES;
     }
     if (!self.emoji.hidden) return [self.emoji handleCommand:event];
+    if (self.portRequest && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"r"]) {
+        if (!self.scanning && !event.isARepeat) {
+            [self scanPortsAfterStopping:nil force:NO];
+            [self refresh];
+        }
+        return YES;
+    }
     if (clip && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"c"]) {
         [self useClip:clip paste:NO];
         return YES;
@@ -1269,6 +1494,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     if (!self.emoji.hidden) { [self.emoji accept:NO]; return; }
     Entry *e = self.selectedEntry;
     if (!e) { NSBeep(); return; }
+    if (e.listener) { [self inspectListener:e.listener]; return; }
     if (e.replacement || e.clip) { [self useResult:e paste:e.clip != nil]; return; }
     if (e.url) { [self openApplication:e]; return; }
     if (!e.keepOpen) [self.panel orderOut:nil];
@@ -1290,13 +1516,13 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         if (self.preview) [self closePreview];
         else if (control != self.search) {
             [self.panel makeFirstResponder:self.search];
-        } else if (!self.emoji.hidden) {
-            BOOL picker = self.page == LauncherEmoji;
-            self.page = LauncherHome;
-            self.search.stringValue = picker ? self.emojiParentQuery : @"";
+        } else if (!self.emoji.hidden || self.portRequest) {
+            BOOL picker = self.page == LauncherEmoji || self.page == LauncherPorts;
+            self.page = self.page == LauncherPorts ? self.portsParent : LauncherHome;
+            self.search.stringValue = picker ? self.parentQuery : @"";
             [self refresh];
-            if (picker && self.emojiParentRow >= 0 && self.emojiParentRow < (NSInteger)self.rows.count)
-                [self selectRow:self.emojiParentRow];
+            if (picker && self.parentRow >= 0 && self.parentRow < (NSInteger)self.rows.count)
+                [self selectRow:self.parentRow];
         } else if (self.page != LauncherHome) {
             [self showPage:LauncherHome];
         } else [self.panel orderOut:nil];
@@ -1307,7 +1533,8 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         [self closePreview];
         NSInteger index = (self.table.selectedRow + (selector == @selector(moveUp:) ? -1 : 1) + count) % count;
         [self selectRow:index];
-        if (previewing) [self togglePreview:self.selectedEntry.clip];
+        if (previewing && self.selectedEntry.listener) [self inspectListener:self.selectedEntry.listener];
+        else if (previewing) [self togglePreview:self.selectedEntry.clip];
     } else return NO;
     return YES;
 }

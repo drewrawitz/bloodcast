@@ -1,0 +1,29 @@
+namespace bloodcast
+
+@export("bc_port_query")
+pub fn port_query(query: [u8]) -> u64 {
+    if query.len() < 5 { return 0 }
+    let start: u64 = 1
+    if query[0] != ':' {
+        if !std.slice.eq(query[0..5], "port ") { return 0 }
+        start = 5
+    }
+    if query.len() > start + 5 { return 0 }
+    let port: u64 = 0
+    for i in start..query.len() {
+        let c = query[i]
+        if c < '0' || c > '9' { return 0 }
+        port = port * 10 + (c - '0').to_u64()
+    }
+    if port > 65535 { return 0 }
+    port
+}
+
+test "exact TCP queries reserve only long numeric shortcodes" {
+    assert port_query(":3000") == 3000 && port_query(":65535") == 65535
+    assert port_query("port 80") == 80 && port_query("port 1") == 1
+    assert port_query("port 0") == 0 && port_query(":65536") == 0
+    assert port_query(":100") == 0 && port_query(":fire") == 0
+    assert port_query("3000") == 0 && port_query("port 80x") == 0
+    assert port_query(":123456") == 0 && port_query(":3000:") == 0
+}
