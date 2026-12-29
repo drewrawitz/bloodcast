@@ -2,15 +2,31 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <math.h>
+#import <CommonCrypto/CommonDigest.h>
 
 static NSString *const usageKey = @"AppLaunchUsage";
+
+static NSString *const preferencesKey = @"AppQueryPreferences";
+static const NSTimeInterval lifetime = 90 * 86400;
+
+// Only learn short app abbreviations. Never persist the text of a search.
+static NSString *queryKey(NSString *query) {
+    if (query.length < 2 || query.length > 24) return nil;
+    NSString *key = [query.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (key.length < 2 || [key rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet.invertedSet].length ||
+        ![key rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].length) return nil;
+    NSData *data = [key dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    return [[NSData dataWithBytes:digest length:sizeof(digest)] base64EncodedStringWithOptions:0];
+}
 
 @implementation AppIndex {
     NSMutableDictionary<NSString *, dispatch_source_t> *_watches;
     dispatch_block_t _changed;
     BOOL _pending;
     NSUserDefaults *_defaults;
-    NSMutableDictionary *_usage;
+    NSMutableDictionary *_usage, *_preferences;
 }
 
 + (NSArray<NSString *> *)roots {
@@ -24,6 +40,17 @@ static NSString *const usageKey = @"AppLaunchUsage";
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults {
     if ((self = [super init])) {
         _defaults = defaults;
+        _preferences = [NSMutableDictionary dictionary];
+        NSDictionary *saved = [defaults dictionaryForKey:preferencesKey];
+        for (NSString *key in saved) {
+            NSDictionary *record = saved[key];
+            if (![record isKindOfClass:NSDictionary.class] || ![record[@"last"] isKindOfClass:NSNumber.class] ||
+                ![record[@"candidate"] isKindOfClass:NSString.class] ||
+                (record[@"preferred"] && ![record[@"preferred"] isKindOfClass:NSString.class])) continue;
+            if (NSDate.timeIntervalSinceReferenceDate - [record[@"last"] doubleValue] < lifetime)
+                _preferences[key] = record;
+        }
+        if (saved.count != _preferences.count) [defaults setObject:_preferences forKey:preferencesKey];
         _usage = [[defaults dictionaryForKey:usageKey] mutableCopy] ?: [NSMutableDictionary dictionary];
     }
     return self;
@@ -117,11 +144,43 @@ static NSString *const usageKey = @"AppLaunchUsage";
     return weight * exp2(-age / (7 * 86400.0));
 }
 
-- (void)recordLaunch:(NSString *)appID {
+- (NSString *)preferredAppForQuery:(NSString *)query {
+    NSString *key = queryKey(query);
+    NSDictionary *record = key ? _preferences[key] : nil;
+    if (!record || NSDate.timeIntervalSinceReferenceDate - [record[@"last"] doubleValue] >= lifetime) return nil;
+    return record[@"preferred"];
+}
+
+- (void)forgetQuery:(NSString *)query {
+    NSString *key = queryKey(query);
+    if (!key) return;
+    [_preferences removeObjectForKey:key];
+    [_defaults setObject:_preferences forKey:preferencesKey];
+}
+
+- (void)recordLaunch:(NSString *)appID query:(NSString *)query {
     NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
     double weight = [self weightFor:appID at:now] + 1;
     _usage[appID] = @{@"last": @(now), @"weight": @(weight)};
     [_defaults setObject:_usage forKey:usageKey];
+
+    NSString *key = queryKey(query);
+    if (!key) return;
+    // Two consecutive choices establish or change a preference. A single
+    // accidental launch shouldn't displace the app the user normally picks.
+    NSDictionary *old = _preferences[key];
+    if (now - [old[@"last"] doubleValue] >= lifetime) old = nil;
+    NSMutableDictionary *record = [@{@"candidate":appID, @"last":@(now)} mutableCopy];
+    NSString *preferred = [old[@"candidate"] isEqual:appID] ? appID : old[@"preferred"];
+    if (preferred) record[@"preferred"] = preferred;
+    _preferences[key] = record;
+    if (_preferences.count > 256) {
+        NSString *oldest = [_preferences keysSortedByValueUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [a[@"last"] compare:b[@"last"]];
+        }].firstObject;
+        [_preferences removeObjectForKey:oldest];
+    }
+    [_defaults setObject:_preferences forKey:preferencesKey];
 }
 
 - (uint64_t)adjustedScore:(uint64_t)score appID:(NSString *)appID exactName:(BOOL)exact {

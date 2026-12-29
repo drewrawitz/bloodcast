@@ -23,6 +23,17 @@ static NSString *trim(NSString *text) {
     return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
+static unsigned channel(CGFloat value) {
+    return (unsigned)lround(255 * MIN(1, MAX(0, value)));
+}
+
+NSString *hexForColor(NSColor *color) {
+    NSColor *rgb = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    if (!rgb) return nil;
+    return [NSString stringWithFormat:@"#%02x%02x%02x", channel(rgb.redComponent),
+            channel(rgb.greenComponent), channel(rgb.blueComponent)];
+}
+
 static NSArray *colors(NSString *input) {
     if (input.length > 64) return nil;
     unsigned r, g, b;
@@ -61,7 +72,7 @@ static NSArray *colors(NSString *input) {
     double lightness = brightness * (1 - saturation / 2);
     double sat = saturation ? (brightness - lightness) / MIN(lightness, 1 - lightness) : 0;
     NSArray *items = @[
-        result(@"Copy Hex", [NSString stringWithFormat:@"#%02x%02x%02x", r, g, b]),
+        result(@"Copy Hex", hexForColor(color)),
         result(@"Copy RGB", [NSString stringWithFormat:@"rgb(%u, %u, %u)", r, g, b]),
         result(@"Copy HSL", [NSString stringWithFormat:@"hsl(%ld, %ld%%, %ld%%)", lround(hue*360)%360, lround(sat*100), lround(lightness*100)])
     ];

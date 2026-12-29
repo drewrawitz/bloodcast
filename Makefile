@@ -1,6 +1,6 @@
 APP := build/Bloodcast.app
 
-.PHONY: test-developer app run switch switch-installed test test-calculator test-clipboard test-emoji test-ports
+.PHONY: test-system test-developer app run switch switch-installed test test-calculator test-clipboard test-emoji test-ports
 app: build/Bloodcast.icns
 	blood build
 	mkdir -p $(APP)/Contents/MacOS
@@ -33,7 +33,7 @@ test:
 	blood test
 	blood check
 	blood lint
-	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m DeveloperTools.m Cron.m Units.m DateTime.m Ports.m EmojiPicker.m EmojiCatalog.m Project.m Settings.m Snippets.m ConfigListView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
+	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m AudioDevices.m SystemPanes.m DeveloperTools.m Cron.m Units.m DateTime.m Ports.m EmojiPicker.m EmojiCatalog.m Project.m Settings.m Snippets.m ConfigListView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
 	mkdir -p build
 	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation Units.m DateTime.m tests/CalculatorTests.m -o build/CalculatorTests
 	build/CalculatorTests
@@ -51,6 +51,12 @@ test:
 	build/AppIndexTests
 	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreText EmojiCatalog.m tests/EmojiCatalogTests.m -o build/EmojiCatalogTests
 	build/EmojiCatalogTests
+
+test-system:
+	mkdir -p build
+	blood build --emit cdylib -o build/libBloodcast.dylib
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/SystemPanelTests.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/SystemPanelTests
+	build/SystemPanelTests
 
 test-developer:
 	mkdir -p build

@@ -14,9 +14,9 @@ static NSString *folder;
 static void testRanking(NSUserDefaults *defaults) {
     AppIndex *index = [[AppIndex alloc] initWithDefaults:defaults];
     NSCAssert([index adjustedScore:111 appID:@"new" exactName:NO] == 111, @"unseen app");
-    [index recordLaunch:@"mail"];
-    [index recordLaunch:@"maps"];
-    [index recordLaunch:@"maps"];
+    [index recordLaunch:@"mail" query:@""];
+    [index recordLaunch:@"maps" query:@""];
+    [index recordLaunch:@"maps" query:@""];
     AppIndex *reopened = [[AppIndex alloc] initWithDefaults:defaults];
     uint64_t once = [reopened adjustedScore:111 appID:@"mail" exactName:NO];
     uint64_t twice = [reopened adjustedScore:111 appID:@"maps" exactName:NO];
@@ -25,6 +25,21 @@ static void testRanking(NSUserDefaults *defaults) {
     uint64_t exact = [index adjustedScore:1111 appID:@"new" exactName:YES];
     uint64_t alias = [index adjustedScore:UINT64_MAX appID:@"mail" exactName:YES];
     NSCAssert(alias > exact && exact > twice, @"exact aliases then names beat partial matches");
+
+    [index recordLaunch:@"codex" query:@"co"];
+    NSCAssert(![index preferredAppForQuery:@"co"], @"One choice is tentative");
+    [index recordLaunch:@"codex" query:@"CO"];
+    AppIndex *learned = [[AppIndex alloc] initWithDefaults:defaults];
+    NSCAssert([[learned preferredAppForQuery:@"co"] isEqual:@"codex"] && ![learned preferredAppForQuery:@"cod"],
+              @"Remember only the chosen abbreviation across restarts");
+    [learned recordLaunch:@"contacts" query:@"co"];
+    NSCAssert([[learned preferredAppForQuery:@"co"] isEqual:@"codex"], @"Ignore a single different choice");
+    [learned recordLaunch:@"contacts" query:@"co"];
+    NSCAssert([[learned preferredAppForQuery:@"co"] isEqual:@"contacts"], @"Adapt to repeated changes");
+    [learned forgetQuery:@"co"];
+    for (NSString *q in @[@"c", @"", @"123", @"gh foo", @"a@b", @":fire"])
+        [learned recordLaunch:@"codex" query:q];
+    NSCAssert(![defaults dictionaryForKey:@"AppQueryPreferences"].count, @"Forget and skip ineligible queries");
 
     NSTimeInterval week = 7 * 86400;
     NSDictionary *old = @{@"last": @(NSDate.timeIntervalSinceReferenceDate - 4 * week), @"weight": @2};

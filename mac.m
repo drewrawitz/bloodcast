@@ -1,6 +1,8 @@
 #import "Calculator.h"
 #import "DeveloperTools.h"
 #import "AppIndex.h"
+#import "AudioDevices.h"
+#import "SystemPanes.h"
 #import "EmojiPicker.h"
 #import "Ports.h"
 #import "Settings.h"
@@ -91,6 +93,7 @@ static NSColor *accent(void) {
 @property NSImage *thumbnail;
 @property Clip *clip;
 @property TCPListener *listener;
+@property AudioDevice *device;
 @property(copy) NSString *replacement;
 @property BOOL privateSnippet;
 @property(copy) void (^action)(void);
@@ -223,7 +226,7 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
 }
 
 typedef NS_ENUM(NSInteger, LauncherPage) {
-    LauncherHome, LauncherClipboard, LauncherSnippets, LauncherProject, LauncherEmoji, LauncherPorts
+    LauncherHome, LauncherClipboard, LauncherSnippets, LauncherProject, LauncherEmoji, LauncherPorts, LauncherAudio
 };
 
 @interface Launcher : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDelegate,
@@ -237,7 +240,10 @@ typedef NS_ENUM(NSInteger, LauncherPage) {
 @property LauncherPage portsParent;
 @property Project *portScope;
 @property NSArray<TCPListener *> *listeners;
-@property NSObject *portRequest;
+@property NSObject *portRequest, *audioRequest;
+@property NSArray<AudioDevice *> *devices;
+@property BOOL loadingAudio;
+@property NSString *audioDirection;
 @property BOOL scanning, confirmingStop;
 @property AppConfig *config;
 @property AppIndex *index;
@@ -336,6 +342,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (!selected) return;
     NSUInteger row = [self.rows indexOfObjectPassingTest:^BOOL(Entry *item, __unused NSUInteger i, __unused BOOL *stop) {
         if (selected.clip) return item.clip == selected.clip;
+        if (selected.device) return item.device.input == selected.device.input &&
+                                    [item.device.uid isEqual:selected.device.uid];
         return selected.url ? [item.url isEqual:selected.url] : [item.title isEqual:selected.title];
     }];
     if (row != NSNotFound) {
@@ -519,6 +527,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 - (void)windowDidResignKey:(NSNotification *)notification {
     if (self.confirmingStop) return;
     [self leavePorts];
+    [self leaveAudio];
     [self.countdown invalidate];
     [self.clockRefresh invalidate];
     [self closePreview];
@@ -684,6 +693,25 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     for (NSUInteger i = 0; i < symbols.count; i++)
         [items addObject:entry([Shortcut titleFor:i + FirstThird], [self.settings shortcutLabel:i + FirstThird], symbols[i], ^{ placeWindow(owner.target, i); })];
     if (!query.length) return items;
+    Entry *picker = entry(@"Color Picker", @"Copy hex", @"eyedropper", ^{
+        [[NSColorSampler new] showSamplerWithSelectionHandler:^(NSColor *color) {
+            if (!color) return;
+            NSString *hex = hexForColor(color);
+            if (hex) [owner copyText:hex concealed:NO paste:NO];
+            else showToast(@"Couldn’t convert color to sRGB");
+        }];
+    });
+    if ([@[@"color", @"pick color", @"eyedropper", @"pick colour", @"colour picker"] containsObject:query])
+        picker.key = query;
+    if (query.length >= 3) [items addObject:picker];
+    Entry *audio = [self audioEntry:@"Audio Devices" direction:@""];
+    if ([query isEqual:@"audio"]) audio.key = query;
+    [items addObject:audio];
+    Entry *input = [self audioEntry:@"Audio Input" direction:@"input"];
+    Entry *output = [self audioEntry:@"Audio Output" direction:@"output"];
+    if ([@[@"mic", @"microphone", @"input"] containsObject:query]) input.key = query;
+    if ([@[@"speakers", @"output", @"headphones"] containsObject:query]) output.key = query;
+    [items addObjectsFromArray:@[input, output]];
     [items addObject:systemCommand(@"Sleep", @"moon.fill", kAESleep)];
     [items addObject:systemCommand(@"Restart", @"arrow.clockwise", kAEShowRestartDialog)];
     [items addObject:systemCommand(@"Shut Down", @"power", kAEShowShutdownDialog)];
@@ -771,6 +799,83 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         Entry *match = quicklinkEntry(url, best);
         match.score = score;
         [results addObject:match];
+    }
+}
+
+- (Entry *)audioEntry:(NSString *)title direction:(NSString *)direction {
+    __weak Launcher *owner = self;
+    BOOL input = [direction isEqual:@"input"];
+    Entry *item = entry(title, input ? @"Switch microphone" : direction.length ? @"Switch speakers" : @"Input and output",
+                        input ? @"mic" : direction.length ? @"speaker.wave.2" : @"headphones", ^{
+        owner.parentQuery = owner.search.stringValue;
+        owner.parentRow = owner.table.selectedRow;
+        owner.audioDirection = direction;
+        [owner showPage:LauncherAudio];
+    });
+    item.keepOpen = YES;
+    if (input) item.key = @"audio input microphone mic";
+    else if (direction.length) item.key = @"audio output speakers headphones";
+    return item;
+}
+
+- (void)leaveAudio {
+    self.audioRequest = nil;
+    self.devices = nil;
+    self.loadingAudio = NO;
+    self.audioDirection = nil;
+}
+
+- (void)loadAudio {
+    NSObject *request = [NSObject new];
+    self.audioRequest = request;
+    self.loadingAudio = YES;
+    self.devices = nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *devices = AudioDevices.available;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.audioRequest != request) return;
+            self.devices = devices;
+            self.loadingAudio = NO;
+            [self refresh];
+        });
+    });
+}
+
+- (void)addAudioDevices:(NSMutableArray<Entry *> *)results query:(NSString *)query {
+    if (!self.audioRequest) [self loadAudio];
+    self.footer.stringValue = self.audioDirection.length ?
+        [@"Audio " stringByAppendingString:self.audioDirection.capitalizedString] : @"Audio Devices";
+    self.search.placeholderString = @"Search audio devices";
+    self.empty.stringValue = self.loadingAudio ? @"Finding audio devices…" : !self.devices ?
+        @"Couldn’t read audio devices" : self.devices.count ? @"No matching devices" : @"No audio devices available";
+    for (AudioDevice *device in self.devices) {
+        NSString *kind = device.input ? @"Input" : @"Output";
+        if (self.audioDirection.length && ![self.audioDirection isEqual:kind.lowercaseString]) continue;
+        if (![device matches:query]) continue;
+        NSString *detail = device.current ? [@"✓  Current " stringByAppendingString:kind] : kind;
+        Entry *item = entry(device.name, detail, device.input ? @"mic" : @"speaker.wave.2", ^{
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                BOOL ok = [AudioDevices selectDevice:device];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    showToast([NSString stringWithFormat:@"%@ · %@", ok ? kind : @"Couldn’t switch device", device.name]);
+                });
+            });
+        });
+        item.device = device;
+        [results addObject:item];
+    }
+}
+
+- (void)addSystemPanes:(NSMutableArray<Entry *> *)results query:(NSString *)query {
+    if (query.length < 3) return;
+    for (SystemPane *pane in SystemPane.all) {
+        NSUInteger score = [pane scoreForQuery:query];
+        if (!score) continue;
+        Entry *item = entry(pane.title, @"System Settings", pane.symbol, ^{
+            if (![NSWorkspace.sharedWorkspace openURL:pane.url]) showToast(@"Couldn’t open System Settings");
+        });
+        item.score = score;
+        [results addObject:item];
     }
 }
 
@@ -1019,6 +1124,11 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     int exactPort = self.page == LauncherHome && !quicklink ? (int)bc_port_query(query.UTF8String, strlen(query.UTF8String)) : 0;
     if (exactPort && [self claimedQuery:query]) exactPort = 0;
     BOOL ports = self.page == LauncherPorts || exactPort;
+    BOOL inlineAudio = self.page == LauncherHome && !quicklink && [query hasPrefix:@"audio "] &&
+                       ![query isEqual:@"audio settings"] && ![query isEqual:@"audio devices"] &&
+                       ![self claimedQuery:query];
+    BOOL audio = self.page == LauncherAudio || inlineAudio;
+    if (!audio && self.audioRequest) [self leaveAudio];
     if (!ports && self.portRequest) [self leavePorts];
     BOOL timed = !quicklink && self.page == LauncherHome && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
     self.cup.hidden = !timed;
@@ -1048,7 +1158,9 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     NSMutableArray<Entry *> *results = [NSMutableArray array];
     self.table.rowHeight = self.page == LauncherSnippets ? 53 : 46;
     TCPListener *selected = self.selectedEntry.listener;
-    if (ports) {
+    if (audio) {
+        [self addAudioDevices:results query:inlineAudio ? [query substringFromIndex:6] : query];
+    } else if (ports) {
         [self addListeners:results query:query exact:exactPort];
     } else if (self.page == LauncherProject) {
         self.search.placeholderString = [@"Search " stringByAppendingString:self.project.name];
@@ -1096,6 +1208,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         self.empty.stringValue = @"No matching apps or commands";
         const char *q = query.UTF8String;
         size_t length = strlen(q);
+        NSString *preferred = [self.index preferredAppForQuery:query];
         for (Entry *e in [[self commandsForQuery:query] arrayByAddingObjectsFromArray:self.apps]) {
             if (e.appID && [self.config isHidden:e.appID]) continue;
             const char *key = e.key.UTF8String;
@@ -1108,9 +1221,12 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
                     e.score = MAX(e.score, rank);
                 }
                 e.score = [self.index adjustedScore:e.score appID:e.appID exactName:[e.key isEqual:query]];
+                // Never introduce a non-match or outrank exact commands, app names or aliases.
+                if (e.score && e.score < 900 && [preferred isEqual:e.appID]) e.score = 900;
             }
             if (e.score) [results addObject:e];
         }
+        [self addSystemPanes:results query:query];
         [self addProjects:results query:query];
         [self addQuicklinkMatches:results query:query excluding:quicklink];
         if (length) [results sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(Entry *a, Entry *b) {
@@ -1205,6 +1321,12 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
 - (void)tableViewSelectionDidChange:(NSNotification *)notification { [self updateHint]; }
 
 - (void)updateHint {
+    if (self.audioRequest) {
+        self.footer.frame = NSMakeRect(45, 11, 286, 18);
+        self.hint.frame = NSMakeRect(335, 11, 303, 18);
+        self.hint.stringValue = self.rows.count ? @"⌘ R  Refresh      esc  Back      ↩  Select" : @"⌘ R  Refresh      esc  Back";
+        return;
+    }
     if (self.portRequest) {
         TCPListener *row = self.selectedEntry.listener;
         self.footer.frame = NSMakeRect(45, 11, 286, 18);
@@ -1327,6 +1449,14 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     }
     if (!result.url) return nil;
     NSMenu *menu = [self.config menuForURL:result.url];
+    NSString *query = fold([self.search.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+    if ([[self.index preferredAppForQuery:query] isEqual:result.appID]) {
+        [menu addItem:NSMenuItem.separatorItem];
+        NSMenuItem *forget = [menu addItemWithTitle:@"Forget Preference for This Search"
+                                              action:@selector(forgetPreference:) keyEquivalent:@""];
+        forget.target = self;
+        forget.representedObject = query;
+    }
     NSMenuItem *open = [menu insertItemWithTitle:@"Open" action:@selector(openFromMenu:) keyEquivalent:@"" atIndex:0];
     open.target = self;
     open.representedObject = result;
@@ -1353,6 +1483,13 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         return YES;
     }
     if (!self.emoji.hidden) return [self.emoji handleCommand:event];
+    if (self.audioRequest && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"r"]) {
+        if (!self.loadingAudio && !event.isARepeat) {
+            [self loadAudio];
+            [self refresh];
+        }
+        return YES;
+    }
     if (self.portRequest && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"r"]) {
         if (!self.scanning && !event.isARepeat) {
             [self scanPortsAfterStopping:nil force:NO];
@@ -1456,13 +1593,20 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
 
 - (void)openFromMenu:(NSMenuItem *)sender { [self openApplication:sender.representedObject]; }
 
+- (void)forgetPreference:(NSMenuItem *)sender {
+    [self.index forgetQuery:sender.representedObject];
+    [self refresh];
+}
+
 - (void)openApplication:(Entry *)app {
+    NSString *query = fold([self.search.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+    if (app.score >= UINT64_MAX - 1) query = nil;
     [self.panel orderOut:nil];
     [NSWorkspace.sharedWorkspace openApplicationAtURL:app.url configuration:[NSWorkspaceOpenConfiguration configuration]
         completionHandler:^(NSRunningApplication *running, NSError *error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (error) alert(@"Couldn’t open app", error.localizedDescription);
-                else if (running) [self.index recordLaunch:app.appID];
+                else if (running) [self.index recordLaunch:app.appID query:query];
             });
         }];
 }
@@ -1554,8 +1698,8 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         if (self.preview) [self closePreview];
         else if (control != self.search) {
             [self.panel makeFirstResponder:self.search];
-        } else if (!self.emoji.hidden || self.portRequest) {
-            BOOL picker = self.page == LauncherEmoji || self.page == LauncherPorts;
+        } else if (!self.emoji.hidden || self.portRequest || self.audioRequest) {
+            BOOL picker = self.page == LauncherEmoji || self.page == LauncherPorts || self.page == LauncherAudio;
             self.page = self.page == LauncherPorts ? self.portsParent : LauncherHome;
             self.search.stringValue = picker ? self.parentQuery : @"";
             [self refresh];

@@ -8,3 +8,4 @@
 
 NSArray<DeveloperResult *> *developerResults(NSString *input, NSString *activeUUID);
 NSArray<DeveloperResult *> *clipTransformations(NSString *text);
+NSString *hexForColor(NSColor *color);

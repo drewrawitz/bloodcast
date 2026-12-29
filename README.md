@@ -73,6 +73,9 @@ The installer builds and signs in a temporary directory before switching. It ref
 | `72f to c`, `185 lbs to kg`, `16gb to mb` | Convert units and press Return to copy the number. |
 | `90 days from today`, `11:30pm + 90 min` | Add calendar days or elapsed time. |
 | `time in tokyo`, `3pm pst in london` | See the destination time, date and UTC offset. |
+| `audio`, `mic`, `output` | Choose a default audio device. |
+| `wifi`, `settings keyboard` | Open a macOS System Settings pane. |
+| `color picker` | Sample a pixel anywhere on screen and copy its hex value. |
 | `ports`, `:3000`, `port 80` | Browse TCP listeners or inspect an exact port. |
 | `emoji` | Press Return to browse and search the emoji grid. |
 | `:fire` | Press Return to copy 🔥 directly. |
@@ -117,11 +120,29 @@ For Base64 and URL commands, everything after the separating space is input, inc
 
 Cron uses five fields (minute, hour, day of month, month, weekday). Use lists, ascending ranges, steps on wildcards or ranges, and three-letter month or weekday names. Sunday is 0 or 7. When both day fields are restricted, either can match. Ambiguous wildcard steps across both day fields and extensions such as seconds or `L` are skipped.
 
+### Pick a screen color
+
+Type `color picker`, `pick color` or `eyedropper` and press Return. Bloodcast hides and the macOS eyedropper appears. Click to copy a six-digit sRGB value like `#ff4757`. Escape cancels without changing the clipboard. Paste the hex value into Home to see its RGB and HSL equivalents.
+
 ### Find an app
 
 Bloodcast watches your Applications folders for installs, renames, and removals. If an app is missing, run **Refresh Applications**.
 
-Exact aliases come first, followed by exact names, name prefixes, word prefixes, substrings, and finally letters matched in order with gaps. Within each partial match type, apps you open frequently or recently through Bloodcast get a small boost. Each launch loses half its weight every week. Bloodcast saves a score and timestamp per app locally on this Mac. It never saves your searches.
+Exact aliases and app names come first. If you launch the same app twice in a row for an abbreviation such as `co`, Bloodcast promotes it above other partial app matches for that abbreviation. Choosing a different app twice changes the preference. To remove it, select the preferred app, press ⌘ K and choose **Forget Preference for This Search**.
+
+For other matches, Bloodcast ranks name prefixes, word prefixes, substrings and then letters in order with gaps. Frequent and recent launches give an app a small boost within each group. Each launch loses half its weight every week.
+
+Bloodcast keeps launch scores and up to 256 abbreviation records locally on this Mac. Each record holds a hash of the abbreviation, app identifiers and a timestamp. It expires after 90 days without use. Only successful app launches from partial searches of 2 to 24 letters or digits containing at least one letter qualify. Common abbreviations can be guessed from their hashes. These records stay out of your dotfiles.
+
+### Switch audio devices
+
+Type `audio` and press Return to browse outputs and inputs. A checkmark marks each current default. Filter by device name, use ↑ and ↓ to select, and press Return to change just that input or output. ⌘ R refreshes the device list after connecting or disconnecting a device. Escape goes back.
+
+Use `mic` or `output` to browse one direction, or search directly from Home with `audio output studio` or `audio input usb`. Apps that select their own audio device may ignore the Mac's default. Bloodcast doesn't record audio or change volume.
+
+### Search System Settings
+
+Try `wifi`, `displays`, `login items` or `screen recording`. Choose a result labeled **System Settings** to open that pane in macOS. Use `settings privacy` or `system settings sound` for a more specific search. The `settings` command and ⌘ , still open Bloodcast's own settings. Pane availability depends on your Mac and macOS version.
 
 ### Inspect local TCP ports
 
@@ -303,6 +324,7 @@ Use the app's bundle identifier as its key, or the app filename if there's no id
 
 ```sh
 make test            # Blood tests, checks, lint, config, login items, indexing and ranking
+make test-system     # Ranking, simulated device switching, settings routes and color picking
 make test-developer  # Home tools and clipboard actions in an isolated launcher
 make test-calculator # Type in an isolated Home panel and copy to a private pasteboard
 make test-ports      # Disposable loopback servers and an isolated launcher panel
