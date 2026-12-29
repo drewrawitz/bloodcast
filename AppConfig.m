@@ -284,11 +284,21 @@ static NSDictionary *readJSON(NSURL *file, NSError **error) {
     }
     if (!validateQuicklinks(json[@"quicklinks"], error) || !validateSnippets(json, local, error)) return NO;
     for (NSDictionary *doc in @[json, local]) {
-        NSArray *dirs = doc[@"projectDirectories"] ?: @[];
-        if (![dirs isKindOfClass:NSArray.class]) return invalidEntry(error, @"Expected an array of project directories.");
-        for (NSString *dir in dirs)
-            if (![dir isKindOfClass:NSString.class] || !dir.stringByExpandingTildeInPath.isAbsolutePath)
-                return invalidEntry(error, @"Use absolute paths or ~/ paths in projectDirectories.");
+        for (NSString *key in @[@"projectDirectories", @"fileSearchDirectories"]) {
+            NSArray *dirs = doc[key] ?: @[];
+            if (![dirs isKindOfClass:NSArray.class]) return invalidEntry(error, [@"Expected an array in " stringByAppendingString:key]);
+            for (NSString *dir in dirs)
+                if (![dir isKindOfClass:NSString.class] || !dir.stringByExpandingTildeInPath.isAbsolutePath)
+                    return invalidEntry(error, [@"Use absolute paths or ~/ paths in " stringByAppendingString:key]);
+        }
+        NSDictionary *folders = doc[@"folders"] ?: @{};
+        if (![folders isKindOfClass:NSDictionary.class]) return invalidEntry(error, @"Expected named folders.");
+        for (NSString *name in folders) {
+            NSString *path = folders[name];
+            if (![name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length ||
+                ![path isKindOfClass:NSString.class] || !path.stringByExpandingTildeInPath.isAbsolutePath)
+                return invalidEntry(error, @"Use a folder name and an absolute or ~/ path in folders.");
+        }
     }
     self.localDocument = local;
     self.document = json;
@@ -297,6 +307,18 @@ static NSDictionary *readJSON(NSURL *file, NSError **error) {
 
 - (NSArray<NSString *> *)projectDirectories {
     return [(self.document[@"projectDirectories"] ?: @[]) arrayByAddingObjectsFromArray:self.localDocument[@"projectDirectories"] ?: @[]];
+}
+
+- (NSDictionary<NSString *, NSString *> *)folders {
+    NSMutableDictionary *folders = [self.document[@"folders"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    [folders addEntriesFromDictionary:self.localDocument[@"folders"] ?: @{}];
+    return folders;
+}
+
+- (NSArray<NSString *> *)fileSearchDirectories {
+    NSArray *shared = self.document[@"fileSearchDirectories"], *local = self.localDocument[@"fileSearchDirectories"];
+    if (!shared && !local) return @[@"~/Downloads", @"~/Documents", @"~/Desktop"];
+    return [(shared ?: @[]) arrayByAddingObjectsFromArray:local ?: @[]];
 }
 
 - (void)reload {

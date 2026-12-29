@@ -1,27 +1,6 @@
-#import "Calculator.h"
-#import "DeveloperTools.h"
-#import "AppIndex.h"
-#import "AudioDevices.h"
-#import "SystemPanes.h"
-#import "EmojiPicker.h"
-#import "Ports.h"
-#import "Settings.h"
-#import "Toast.h"
-#import "AppConfig.h"
-#import "Clipboard.h"
-#import <Carbon/Carbon.h>
-#import <sys/file.h>
-#import <IOKit/pwr_mgt/IOPMLib.h>
+#import "Launcher.h"
 
-extern uint64_t bc_port_query(const char *, size_t);
-extern uint64_t bc_emoji_shortcode(const char *, size_t);
-extern uint64_t bc_interval(const char *, size_t, const char *, size_t, const char *, size_t);
-extern uint64_t bc_edge(uint64_t, uint64_t);
-extern uint64_t bc_rank(const char *, size_t, const char *, size_t);
-extern uint64_t bc_duration(const char *, size_t);
-extern bool bc_calculate(const char *, size_t, double *, size_t);
-
-static NSString *fold(NSString *s) {
+NSString *fold(NSString *s) {
     return [s.lowercaseString stringByFoldingWithOptions:NSDiacriticInsensitiveSearch
                                                  locale:NSLocale.currentLocale];
 }
@@ -43,9 +22,6 @@ static NSColor *accent(void) {
 }
 @end
 
-@interface ResultsTable : NSTableView
-@property(copy) NSMenu *(^contextMenu)(NSInteger);
-@end
 @implementation ResultsTable
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     NSInteger row = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
@@ -56,9 +32,6 @@ static NSColor *accent(void) {
 }
 @end
 
-@interface Panel : NSPanel
-@property(copy) BOOL (^handleShortcut)(NSEvent *);
-@end
 @implementation Panel
 - (BOOL)canBecomeKeyWindow { return YES; }
 
@@ -86,24 +59,17 @@ static NSColor *accent(void) {
 }
 @end
 
-@interface Entry : NSObject
-@property(copy) NSString *title, *detail, *symbol, *key;
-@property NSURL *url;
-@property(copy) NSString *appID;
-@property NSImage *thumbnail;
-@property Clip *clip;
-@property TCPListener *listener;
-@property AudioDevice *device;
-@property(copy) NSString *replacement;
-@property BOOL privateSnippet;
-@property(copy) void (^action)(void);
-@property uint64_t score;
-@property BOOL keepOpen;
-@end
 @implementation Entry
+- (NSURL *)locationURL { return self.file ?: self.url; }
+- (NSString *)identity {
+    if (self.locationURL) return self.locationURL.absoluteString;
+    if (self.device) return [NSString stringWithFormat:@"audio:%d:%@", self.device.input, self.device.uid];
+    if (self.clip || self.replacement) return nil;
+    return [NSString stringWithFormat:@"%@/%@", self.symbol, self.title];
+}
 @end
 
-static Entry *entry(NSString *title, NSString *detail, NSString *symbol, void (^action)(void)) {
+Entry *entry(NSString *title, NSString *detail, NSString *symbol, void (^action)(void)) {
     Entry *e = [Entry new];
     e.title = title;
     e.key = fold(title);
@@ -113,33 +79,7 @@ static Entry *entry(NSString *title, NSString *detail, NSString *symbol, void (^
     return e;
 }
 
-static NSArray<Entry *> *applications(void) {
-    NSFileManager *fs = NSFileManager.defaultManager;
-    NSMutableDictionary *apps = [NSMutableDictionary dictionary];
-    for (NSString *root in AppIndex.roots) {
-        NSURL *dir = [NSURL fileURLWithPath:root.stringByExpandingTildeInPath];
-        NSDirectoryEnumerator *files = [fs enumeratorAtURL:dir includingPropertiesForKeys:nil
-            options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants
-            errorHandler:nil];
-        for (NSURL *url in files) {
-            if (files.level > 2) { [files skipDescendants]; continue; }
-            if (![url.pathExtension.lowercaseString isEqual:@"app"]) continue;
-            if ([root hasSuffix:@"CoreServices"] && ![url.lastPathComponent isEqual:@"Finder.app"]) continue;
-            NSString *name = [fs displayNameAtPath:url.path];
-            if ([name hasSuffix:@".app"]) name = name.stringByDeletingPathExtension;
-            if (apps[name] || [name isEqual:@"Bloodcast"]) continue;
-            Entry *e = entry(name, @"Application", nil, nil);
-            e.url = url;
-            e.appID = [AppConfig identifierForURL:url];
-            apps[name] = e;
-        }
-    }
-    return [apps.allValues sortedArrayUsingComparator:^NSComparisonResult(Entry *a, Entry *b) {
-        return [a.title localizedStandardCompare:b.title];
-    }];
-}
-
-static NSTextField *label(NSRect frame, CGFloat size, NSFontWeight weight, NSColor *color) {
+NSTextField *label(NSRect frame, CGFloat size, NSFontWeight weight, NSColor *color) {
     NSTextField *field = [NSTextField labelWithString:@""];
     field.frame = frame;
     field.font = [NSFont systemFontOfSize:size weight:weight];
@@ -153,7 +93,7 @@ static NSImage *icon(NSString *symbol) {
     return [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
 }
 
-static void alert(NSString *title, NSString *info) {
+void alert(NSString *title, NSString *info) {
     NSAlert *a = [NSAlert new];
     a.messageText = title;
     a.informativeText = info;
@@ -225,46 +165,6 @@ static void placeWindow(pid_t pid, NSUInteger slot) {
     if (!ok) showToast(@"Couldn’t move or resize the focused window");
 }
 
-typedef NS_ENUM(NSInteger, LauncherPage) {
-    LauncherHome, LauncherClipboard, LauncherSnippets, LauncherProject, LauncherEmoji, LauncherPorts, LauncherAudio
-};
-
-@interface Launcher : NSObject <NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDelegate,
-                               NSTableViewDataSource, NSWindowDelegate>
-@property Panel *panel;
-@property NSTextField *search, *footer, *hint, *empty;
-@property ResultsTable *table;
-@property EmojiPicker *emoji;
-@property NSString *parentQuery, *activeUUID;
-@property NSInteger parentRow;
-@property LauncherPage portsParent;
-@property Project *portScope;
-@property NSArray<TCPListener *> *listeners;
-@property NSObject *portRequest, *audioRequest;
-@property NSArray<AudioDevice *> *devices;
-@property BOOL loadingAudio;
-@property NSString *audioDirection;
-@property BOOL scanning, confirmingStop;
-@property AppConfig *config;
-@property AppIndex *index;
-@property NSStatusItem *status;
-@property NSArray<Entry *> *apps, *rows;
-@property ClipboardHistory *history;
-@property NSTimer *poll, *timer, *countdown, *clockRefresh;
-@property NSInteger change;
-@property LauncherPage page;
-@property NSArray<Project *> *projects;
-@property Project *project;
-@property NSView *preview;
-@property IOPMAssertionID assertion;
-@property pid_t target;
-@property Settings *settings;
-@property NSArray<NSTextField *> *units;
-@property NSImageView *cup;
-- (void)toggle;
-- (void)showHistory;
-@end
-
 static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
     EventHotKeyID key;
@@ -321,6 +221,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self updateTooltip];
     self.index = [AppIndex new];
     [self.index watch:^{ [owner refreshApplications]; }];
+    [self observeApplications];
     [self refreshApplications];
     if (self.config.showLauncherOnStartup) [self toggle];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -330,6 +231,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
 
 - (void)refreshApplications {
     self.apps = applications();
+    [self syncRunningApps];
     [self.settings applicationsDidChange];
     if (self.panel.visible && self.page == LauncherHome && self.cup.hidden && self.emoji.hidden && !self.portRequest) [self refreshKeepingSelection];
 }
@@ -342,20 +244,20 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (!selected) return;
     NSUInteger row = [self.rows indexOfObjectPassingTest:^BOOL(Entry *item, __unused NSUInteger i, __unused BOOL *stop) {
         if (selected.clip) return item.clip == selected.clip;
-        if (selected.device) return item.device.input == selected.device.input &&
-                                    [item.device.uid isEqual:selected.device.uid];
-        return selected.url ? [item.url isEqual:selected.url] : [item.title isEqual:selected.title];
+        if (selected.listener) return [selected.listener sameListener:item.listener];
+        return [selected.identity isEqual:item.identity];
     }];
     if (row != NSNotFound) {
         [self selectRow:row];
-        if (previewing) [self togglePreview:selected.clip];
+        if (previewing && selected.clip) [self togglePreview:selected.clip];
+        if (previewing && selected.listener) [self inspectListener:self.selectedEntry.listener];
     }
 }
 
 - (void)updateTooltip {
-    if (self.timer) {
+    if (self.caffeineTimer) {
         self.status.button.toolTip = [@"Caffeinated until " stringByAppendingString:
-            [NSDateFormatter localizedStringFromDate:self.timer.fireDate dateStyle:NSDateFormatterShortStyle
+            [NSDateFormatter localizedStringFromDate:self.caffeineTimer.fireDate dateStyle:NSDateFormatterShortStyle
                                            timeStyle:NSDateFormatterShortStyle]];
     } else if (self.assertion) {
         self.status.button.toolTip = @"Caffeinated indefinitely";
@@ -374,6 +276,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     NSMenu *menu = [NSMenu new];
     [menu addItemWithTitle:@"Show Bloodcast" action:@selector(toggle) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Settings…" action:@selector(showSettings) keyEquivalent:@","].target = self;
+    if (self.hasTimer)
+        [menu addItemWithTitle:@"Cancel Timer" action:@selector(cancelTimer) keyEquivalent:@""].target = self;
     if (self.assertion)
         [menu addItemWithTitle:@"Decaffeinate" action:@selector(stopAwake) keyEquivalent:@""].target = self;
     [menu addItem:NSMenuItem.separatorItem];
@@ -511,6 +415,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self reloadConfig];
     self.projects = [Project discover:self.config.projectDirectories];
     self.target = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    [self.navigation removeAllObjects];
     self.page = LauncherHome;
     self.search.stringValue = @"";
     [self refresh];
@@ -528,6 +433,8 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (self.confirmingStop) return;
     [self leavePorts];
     [self leaveAudio];
+    [self leaveFiles];
+    [self.navigation removeAllObjects];
     [self.countdown invalidate];
     [self.clockRefresh invalidate];
     [self closePreview];
@@ -547,64 +454,6 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (![board writeObjects:@[item]]) { showToast(@"Couldn’t copy text"); return; }
     if (paste) [self pasteFrom:board];
     else showToast(@"Copied to clipboard");
-}
-
-- (void)releaseAssertion {
-    [self.timer invalidate];
-    self.timer = nil;
-    if (self.assertion) IOPMAssertionRelease(self.assertion);
-    self.assertion = 0;
-    [self updateTooltip];
-    if (self.panel.visible && self.page == LauncherHome) [self refresh];
-}
-
-- (void)stopAwake {
-    [self releaseAssertion];
-    showToast(@"Decaffeinated");
-}
-
-- (void)awake:(uint64_t)seconds {
-    [self releaseAssertion];
-    IOPMAssertionID token;
-    if (IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
-        kIOPMAssertionLevelOn, CFSTR("Bloodcast Caffeinate"), &token) != kIOReturnSuccess) {
-        alert(@"Couldn’t start Caffeinate", @"macOS rejected the power assertion.");
-        return;
-    }
-    self.assertion = token;
-    if (seconds) {
-        self.timer = [NSTimer scheduledTimerWithTimeInterval:seconds repeats:NO block:^(__unused NSTimer *timer) {
-            [self releaseAssertion];
-            showToast(@"Caffeinate timer finished");
-        }];
-    }
-    [self updateTooltip];
-    showToast(self.status.button.toolTip);
-}
-
-- (void)updateCountdown {
-    if (self.portRequest) return;
-    NSInteger left = MAX(0, (NSInteger)ceil(self.timer.fireDate.timeIntervalSinceNow));
-    NSString *remaining = left >= 3600
-        ? [NSString stringWithFormat:@"%ldh %02ldm %02lds", left / 3600, left / 60 % 60, left % 60]
-        : [NSString stringWithFormat:@"%ldm %02lds", left / 60, left % 60];
-    self.footer.stringValue = [NSString stringWithFormat:@"Caffeinated   ·   %@ left", remaining];
-}
-
-- (void)addCaffeinateCommands:(NSMutableArray<Entry *> *)items {
-    __weak Launcher *owner = self;
-    if (self.assertion)
-        [items addObject:entry(@"Decaffeinate", @"Stop keeping awake", @"moon", ^{ [owner stopAwake]; })];
-    if (self.timer) {
-        [items addObject:entry(@"Extend Caffeinate", @"+15 minutes", @"plus.circle", ^{
-            if (!owner.timer.valid) return;
-            owner.timer.fireDate = [owner.timer.fireDate dateByAddingTimeInterval:15 * 60];
-            [owner updateTooltip];
-            showToast(owner.status.button.toolTip);
-        })];
-    }
-    if (!self.assertion || self.timer)
-        [items addObject:entry(@"Caffeinate", @"Until stopped", @"cup.and.saucer", ^{ [owner awake:0]; })];
 }
 
 - (void)capture {
@@ -658,13 +507,6 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     [self showPage:LauncherClipboard];
 }
 
-- (void)showPage:(LauncherPage)page {
-    [self.panel makeFirstResponder:self.search];
-    self.page = page;
-    self.search.stringValue = @"";
-    [self refresh];
-}
-
 - (NSArray<Entry *> *)commandsForQuery:(NSString *)query {
     __weak Launcher *owner = self;
     NSMutableArray *items = [NSMutableArray array];
@@ -677,8 +519,6 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     snippets.keepOpen = YES;
     [items addObject:snippets];
     Entry *emoji = entry(@"Emoji", @"Search and copy", @"face.smiling", ^{
-        owner.parentQuery = owner.search.stringValue;
-        owner.parentRow = owner.table.selectedRow;
         [owner showPage:LauncherEmoji];
     });
     emoji.keepOpen = YES;
@@ -692,7 +532,26 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
                          @"rectangle.righthalf.inset.filled", @"arrow.up.left.and.arrow.down.right"];
     for (NSUInteger i = 0; i < symbols.count; i++)
         [items addObject:entry([Shortcut titleFor:i + FirstThird], [self.settings shortcutLabel:i + FirstThird], symbols[i], ^{ placeWindow(owner.target, i); })];
+    [self addAlarmControls:items];
     if (!query.length) return items;
+    Entry *running = entry(@"Running Apps", @"Switch or manage", @"app.badge", ^{
+        [owner showPage:LauncherRunning];
+    });
+    running.keepOpen = YES;
+    if ([query isEqual:@"running"]) running.key = query;
+    [items addObject:running];
+    Entry *files = entry(@"Files", @"Search files and folders", @"doc.text.magnifyingglass", ^{
+        [owner showPage:LauncherFiles];
+    });
+    files.keepOpen = YES;
+    [items addObject:files];
+    Entry *timer = entry(@"Timer", @"Set duration", @"timer", ^{
+        owner.search.stringValue = @"timer";
+        [owner refresh];
+        [owner.panel makeFirstResponder:owner.units.firstObject];
+    });
+    timer.keepOpen = YES;
+    [items addObject:timer];
     Entry *picker = entry(@"Color Picker", @"Copy hex", @"eyedropper", ^{
         [[NSColorSampler new] showSamplerWithSelectionHandler:^(NSColor *color) {
             if (!color) return;
@@ -737,367 +596,6 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     return items;
 }
 
-- (void)resetInterval {
-    for (NSTextField *field in self.units) if (field.stringValue.length) field.stringValue = @"";
-}
-
-- (void)addTimerResults:(NSMutableArray<Entry *> *)results {
-    __weak Launcher *owner = self;
-    NSString *hours = self.units[0].stringValue;
-    NSString *minutes = self.units[1].stringValue;
-    NSString *seconds = self.units[2].stringValue;
-    const char *h = hours.UTF8String, *m = minutes.UTF8String, *s = seconds.UTF8String;
-    uint64_t total = bc_interval(h, strlen(h), m, strlen(m), s, strlen(s));
-    BOOL empty = !hours.length && !minutes.length && !seconds.length;
-    NSString *title = @"Caffeinate for…";
-    if (total) {
-        NSMutableArray *parts = [NSMutableArray array];
-        if (total / 3600) [parts addObject:[NSString stringWithFormat:@"%lluh", total / 3600]];
-        if (total / 60 % 60) [parts addObject:[NSString stringWithFormat:@"%llum", total / 60 % 60]];
-        if (total % 60) [parts addObject:[NSString stringWithFormat:@"%llus", total % 60]];
-        title = [@"Caffeinate for " stringByAppendingString:[parts componentsJoinedByString:@" "]];
-    } else if (!empty) {
-        title = @"Enter a duration from 1 second to 365 days";
-        [self.countdown invalidate];
-        self.footer.stringValue = @"Whole numbers only   ·   Minutes and seconds 0–59";
-    }
-    Entry *timer = entry(title, total ? @"Keep awake" : @"Set duration", @"timer", ^{
-        if (total) [owner awake:total];
-        else [owner.panel makeFirstResponder:owner.units.firstObject];
-    });
-    timer.keepOpen = !total;
-    [results addObject:timer];
-    [self addCaffeinateCommands:results];
-}
-
-static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
-    NSString *title = [url.absoluteString substringFromIndex:url.scheme.length + 3];
-    NSString *detail = alias ? [@"Quicklink · " stringByAppendingString:alias] : @"Quicklink";
-    return entry(title.stringByRemovingPercentEncoding ?: title, detail, @"link", ^{
-        if (![NSWorkspace.sharedWorkspace openURL:url]) showToast(@"Couldn’t open quicklink");
-    });
-}
-
-// Only complete a single alias. Once arguments follow, require the exact alias.
-- (void)addQuicklinkMatches:(NSMutableArray<Entry *> *)results query:(NSString *)query excluding:(NSURL *)exact {
-    if (!query.length || [query rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) return;
-    const char *q = query.UTF8String;
-    for (NSString *group in [self.config.quicklinks.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        NSString *best = nil;
-        uint64_t score = 0;
-        for (NSString *alias in [AppConfig parseAliases:group]) {
-            NSString *name = fold(alias);
-            const char *bytes = name.UTF8String;
-            uint64_t rank = bc_rank(bytes, strlen(bytes), q, strlen(q));
-            // Prefer user-defined prefixes over app prefixes, including the 40-point usage boost.
-            if ([name hasPrefix:query]) rank += 41;
-            if (rank > score) { best = alias; score = rank; }
-        }
-        if (!best) continue;
-        NSURL *url = [self.config quicklinkForInput:best];
-        if (!url || [url isEqual:exact]) continue;
-        Entry *match = quicklinkEntry(url, best);
-        match.score = score;
-        [results addObject:match];
-    }
-}
-
-- (Entry *)audioEntry:(NSString *)title direction:(NSString *)direction {
-    __weak Launcher *owner = self;
-    BOOL input = [direction isEqual:@"input"];
-    Entry *item = entry(title, input ? @"Switch microphone" : direction.length ? @"Switch speakers" : @"Input and output",
-                        input ? @"mic" : direction.length ? @"speaker.wave.2" : @"headphones", ^{
-        owner.parentQuery = owner.search.stringValue;
-        owner.parentRow = owner.table.selectedRow;
-        owner.audioDirection = direction;
-        [owner showPage:LauncherAudio];
-    });
-    item.keepOpen = YES;
-    if (input) item.key = @"audio input microphone mic";
-    else if (direction.length) item.key = @"audio output speakers headphones";
-    return item;
-}
-
-- (void)leaveAudio {
-    self.audioRequest = nil;
-    self.devices = nil;
-    self.loadingAudio = NO;
-    self.audioDirection = nil;
-}
-
-- (void)loadAudio {
-    NSObject *request = [NSObject new];
-    self.audioRequest = request;
-    self.loadingAudio = YES;
-    self.devices = nil;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSArray *devices = AudioDevices.available;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (self.audioRequest != request) return;
-            self.devices = devices;
-            self.loadingAudio = NO;
-            [self refresh];
-        });
-    });
-}
-
-- (void)addAudioDevices:(NSMutableArray<Entry *> *)results query:(NSString *)query {
-    if (!self.audioRequest) [self loadAudio];
-    self.footer.stringValue = self.audioDirection.length ?
-        [@"Audio " stringByAppendingString:self.audioDirection.capitalizedString] : @"Audio Devices";
-    self.search.placeholderString = @"Search audio devices";
-    self.empty.stringValue = self.loadingAudio ? @"Finding audio devices…" : !self.devices ?
-        @"Couldn’t read audio devices" : self.devices.count ? @"No matching devices" : @"No audio devices available";
-    for (AudioDevice *device in self.devices) {
-        NSString *kind = device.input ? @"Input" : @"Output";
-        if (self.audioDirection.length && ![self.audioDirection isEqual:kind.lowercaseString]) continue;
-        if (![device matches:query]) continue;
-        NSString *detail = device.current ? [@"✓  Current " stringByAppendingString:kind] : kind;
-        Entry *item = entry(device.name, detail, device.input ? @"mic" : @"speaker.wave.2", ^{
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                BOOL ok = [AudioDevices selectDevice:device];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    showToast([NSString stringWithFormat:@"%@ · %@", ok ? kind : @"Couldn’t switch device", device.name]);
-                });
-            });
-        });
-        item.device = device;
-        [results addObject:item];
-    }
-}
-
-- (void)addSystemPanes:(NSMutableArray<Entry *> *)results query:(NSString *)query {
-    if (query.length < 3) return;
-    for (SystemPane *pane in SystemPane.all) {
-        NSUInteger score = [pane scoreForQuery:query];
-        if (!score) continue;
-        Entry *item = entry(pane.title, @"System Settings", pane.symbol, ^{
-            if (![NSWorkspace.sharedWorkspace openURL:pane.url]) showToast(@"Couldn’t open System Settings");
-        });
-        item.score = score;
-        [results addObject:item];
-    }
-}
-
-- (Entry *)portsEntry:(Project *)scope {
-    __weak Launcher *owner = self;
-    Entry *item = entry(@"Ports", scope.name ?: @"Listening TCP ports", @"network", ^{
-        owner.parentQuery = owner.search.stringValue;
-        owner.parentRow = owner.table.selectedRow;
-        owner.portsParent = owner.page;
-        owner.portScope = scope;
-        [owner showPage:LauncherPorts];
-    });
-    item.keepOpen = YES;
-    return item;
-}
-
-- (void)leavePorts {
-    self.portRequest = nil;
-    self.listeners = nil;
-    self.portScope = nil;
-    self.scanning = NO;
-}
-
-- (void)scanPortsAfterStopping:(TCPListener *)target force:(BOOL)force {
-    NSObject *request = [NSObject new];
-    self.portRequest = request;
-    self.scanning = YES;
-    NSArray *projects = self.projects;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *error = [target stopWithForce:force];
-        if (target && !error) [NSThread sleepForTimeInterval:1];
-        NSArray *snapshot = [TCPListener scan:projects];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (request != self.portRequest) return;
-            self.scanning = NO;
-            self.listeners = snapshot;
-            [self refresh];
-            if (target) showToast(error ?: [target outcome:snapshot]);
-        });
-    });
-}
-
-- (void)addListeners:(NSMutableArray<Entry *> *)results query:(NSString *)query exact:(int)port {
-    if (!self.portRequest) [self scanPortsAfterStopping:nil force:NO];
-    self.search.placeholderString = self.portScope ?
-        [NSString stringWithFormat:@"%@ · Search ports", self.portScope.name] : @"Search ports, processes, PIDs or projects";
-    self.empty.stringValue = self.scanning ? @"Looking for TCP listeners…" :
-        !self.listeners ? @"Couldn’t scan TCP listeners. Press ⌘R to retry." :
-        port ? [NSString stringWithFormat:@"No visible TCP listener on :%d", port] :
-        query.length ? @"No matching TCP listeners" : @"No visible TCP listeners";
-    for (TCPListener *listener in self.listeners) {
-        if (self.portScope && listener.project != self.portScope) continue;
-        if (port ? listener.port != port : ![listener matches:query]) continue;
-        Entry *item = entry([NSString stringWithFormat:@":%d", listener.port],
-                            [listener.hosts componentsJoinedByString:@", "], nil, nil);
-        item.listener = listener;
-        [results addObject:item];
-    }
-}
-
-- (void)inspectListener:(TCPListener *)listener {
-    if (self.preview) { [self closePreview]; return; }
-    NSScrollView *scroll = self.table.enclosingScrollView;
-    NSScrollView *preview = [[NSScrollView alloc] initWithFrame:scroll.frame];
-    preview.drawsBackground = NO;
-    preview.hasVerticalScroller = YES;
-    preview.scrollerStyle = NSScrollerStyleOverlay;
-    NSView *body = [NSView new];
-    NSArray *names = @[@"Process", @"Executable", @"Project", @"Directory", [NSString stringWithFormat:@"TCP :%d", listener.port], @"All TCP ports"];
-    NSArray *values = @[[NSString stringWithFormat:@"%@   ·   PID %d", listener.process, listener.pid],
-        listener.executable ?: @"Unavailable", listener.project.name ?: @"No matching project",
-        listener.directory ?: @"Unavailable", [listener.hosts componentsJoinedByString:@", "],
-        [listener.ports componentsJoinedByString:@", "]];
-    CGFloat y = 12;
-    for (NSInteger i = names.count - 1; i >= 0; i--) {
-        NSTextField *value = [NSTextField wrappingLabelWithString:values[i]];
-        value.font = [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
-        value.lineBreakMode = NSLineBreakByCharWrapping;
-        CGFloat height = ceil([value.cell cellSizeForBounds:NSMakeRect(0, 0, 460, CGFLOAT_MAX)].height);
-        value.frame = NSMakeRect(150, y, 460, height);
-        [body addSubview:value];
-        NSTextField *key = label(NSMakeRect(14, y + height - 19, 128, 19), 14, NSFontWeightRegular, NSColor.secondaryLabelColor);
-        key.stringValue = names[i];
-        key.alignment = NSTextAlignmentRight;
-        [body addSubview:key];
-        y += height + 30;
-    }
-    body.frame = NSMakeRect(0, 0, 620, y);
-    preview.documentView = body;
-    preview.menu = [self listenerMenu:listener];
-    [body scrollPoint:NSMakePoint(0, y)];
-    scroll.hidden = YES;
-    self.preview = preview;
-    [self.panel.contentView addSubview:preview];
-    [self updateHint];
-}
-
-- (NSMenu *)listenerMenu:(TCPListener *)listener {
-    NSMenu *menu = [NSMenu new];
-    NSArray *titles = @[@"Copy Address", @"Copy PID", @"Copy curl", @"Open as HTTP", @"Stop…", @"Force Stop…"];
-    SEL actions[] = {@selector(copyAddress:), @selector(copyPID:), @selector(copyCurl:),
-                     @selector(openHTTP:), @selector(confirmStop:), @selector(confirmForceStop:)};
-    for (NSUInteger i = 0; i < titles.count; i++) {
-        if (i == 4) {
-            if (!listener.canStop || self.scanning) break;
-            [menu addItem:NSMenuItem.separatorItem];
-        }
-        NSMenuItem *item = [menu addItemWithTitle:titles[i] action:actions[i] keyEquivalent:@""];
-        item.target = self;
-        item.representedObject = listener;
-    }
-    return menu;
-}
-
-- (void)copyAddress:(NSMenuItem *)item { [self copyText:[(TCPListener *)item.representedObject address] concealed:NO paste:NO]; }
-- (void)copyPID:(NSMenuItem *)item {
-    TCPListener *row = item.representedObject;
-    [self copyText:@(row.pid).stringValue concealed:NO paste:NO];
-}
-- (void)copyCurl:(NSMenuItem *)item {
-    NSString *command = [NSString stringWithFormat:@"curl 'http://%@/'", [(TCPListener *)item.representedObject address]];
-    [self copyText:command concealed:NO paste:NO];
-}
-- (void)openHTTP:(NSMenuItem *)item {
-    NSString *url = [@"http://" stringByAppendingString:[(TCPListener *)item.representedObject address]];
-    [self.panel orderOut:nil];
-    if (![NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]]) showToast(@"Couldn’t open address");
-}
-
-- (void)confirmStop:(NSMenuItem *)item { [self confirmListener:item.representedObject force:NO]; }
-- (void)confirmForceStop:(NSMenuItem *)item { [self confirmListener:item.representedObject force:YES]; }
-
-- (void)confirmListener:(TCPListener *)row force:(BOOL)force {
-    if (self.scanning || ![self.listeners containsObject:row] || !row.canStop) return;
-    NSString *verb = force ? @"Force Stop" : @"Stop";
-    NSAlert *alert = [NSAlert new];
-    alert.messageText = [NSString stringWithFormat:@"%@ %@ (PID %d)?", verb, row.process, row.pid];
-    alert.informativeText = [NSString stringWithFormat:@"%@\n\n%@ affects the entire process, including TCP ports %@.%@",
-        row.executable, force ? @"SIGKILL" : @"SIGTERM", [row.ports componentsJoinedByString:@", "],
-        force ? @" Unsaved work may be lost." : @""];
-    [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\r";
-    [alert addButtonWithTitle:verb].hasDestructiveAction = YES;
-    self.confirmingStop = YES;
-    alert.window.level = self.panel.level + 1;
-    [NSApp activate];
-    NSModalResponse response = [alert runModal];
-    self.confirmingStop = NO;
-    if (![self.listeners containsObject:row]) return;
-    [self.panel makeKeyAndOrderFront:nil];
-    if (response != NSAlertSecondButtonReturn) return;
-    [self scanPortsAfterStopping:row force:force];
-    [self refresh];
-}
-
-- (void)addCommands:(Project *)project results:(NSMutableArray<Entry *> *)results query:(NSString *)query {
-    BOOL offerPorts = [@"ports" containsString:query] || !query.length;
-    for (NSDictionary *cmd in project.commands) {
-        if ([fold(cmd[@"name"]) isEqual:@"ports"]) offerPorts = NO;
-        NSString *name = cmd[@"name"];
-        if (query.length && ![fold(name) containsString:query]) continue;
-        NSString *detail = self.page == LauncherHome ? project.name : (cmd[@"url"] ? @"Open" : @"Run");
-        NSString *symbol = cmd[@"icon"] ?: (cmd[@"url"] ? @"link" : @"terminal");
-        Entry *item = entry(name, detail, symbol, ^{ [project performCommand:cmd]; });
-        item.score = [item.key hasPrefix:query] ? 1100 : 1050;
-        [results addObject:item];
-    }
-    if (offerPorts) {
-        Entry *ports = [self portsEntry:project];
-        ports.score = 1049;
-        [results addObject:ports];
-    }
-}
-
-- (void)addProjects:(NSMutableArray<Entry *> *)results query:(NSString *)query {
-    __weak Launcher *owner = self;
-    for (Project *project in self.projects) {
-        Entry *item = entry(project.name, @"Project  ›", project.icon, ^{
-            owner.project = project;
-            [owner showPage:LauncherProject];
-        });
-        item.keepOpen = YES;
-        NSString *prefix = nil;
-        for (NSString *alias in [project.aliases arrayByAddingObject:project.name]) {
-            NSString *key = fold(alias);
-            uint64_t rank = bc_rank(key.UTF8String, strlen(key.UTF8String), query.UTF8String, strlen(query.UTF8String));
-            item.score = MAX(item.score, [key isEqual:query] ? UINT64_MAX : rank);
-            if (key.length > prefix.length && [query hasPrefix:[key stringByAppendingString:@" "]]) prefix = key;
-        }
-        if (item.score) [results addObject:item];
-        if (prefix && item.score != UINT64_MAX) {
-            NSString *filter = [[query substringFromIndex:prefix.length] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-            [self addCommands:project results:results query:filter];
-        }
-    }
-}
-
-- (BOOL)claimedQuery:(NSString *)query {
-    for (NSString *app in self.config.configuredApps) {
-        if ([self.config isHidden:app]) continue;
-        for (NSString *alias in [self.config aliasesFor:app])
-            if ([fold(alias) isEqual:query]) return YES;
-    }
-    for (Project *project in self.projects) {
-        for (NSString *name in [project.aliases arrayByAddingObject:project.name]) {
-            NSString *key = fold(name);
-            if ([query isEqual:key] || [query hasPrefix:[key stringByAppendingString:@" "]]) return YES;
-        }
-    }
-    return NO;
-}
-
-// Explicit shortcuts belong to the user. Only route unclaimed Home queries
-// to the inline picker. Global snippet expansion runs outside Bloodcast.
-- (NSString *)inlineEmojiQuery:(NSString *)query {
-    const char *bytes = query.UTF8String;
-    NSUInteger length = bc_emoji_shortcode(bytes, strlen(bytes));
-    if (!length && ![query hasPrefix:@"emoji "]) return nil;
-    if ([self claimedQuery:query]) return nil;
-    if (length) return [query substringWithRange:NSMakeRange(1, length)];
-    return [[query substringFromIndex:6] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-}
-
 - (void)setPanelHeight:(CGFloat)height {
     NSRect frame = self.panel.frame;
     if (height == NSHeight(frame)) return;
@@ -1113,16 +611,13 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         NSCharacterSet.whitespaceAndNewlineCharacterSet]);
     [self.countdown invalidate];
     [self.clockRefresh invalidate];
-    if (self.timer && self.page == LauncherHome) {
-        [self updateCountdown];
-        self.countdown = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
-            [owner updateCountdown];
-        }];
-    }
     NSURL *quicklink = self.page == LauncherHome ? [self.config quicklinkForInput:self.search.stringValue] : nil;
     if (self.page != LauncherHome || ![query isEqual:@"uuid"]) self.activeUUID = nil;
     int exactPort = self.page == LauncherHome && !quicklink ? (int)bc_port_query(query.UTF8String, strlen(query.UTF8String)) : 0;
     if (exactPort && [self claimedQuery:query]) exactPort = 0;
+    BOOL files = self.page == LauncherFiles || (self.page == LauncherHome && !quicklink &&
+        [query hasPrefix:@"files "] && ![self claimedQuery:query]);
+    if (!files && self.fileTerm) [self leaveFiles];
     BOOL ports = self.page == LauncherPorts || exactPort;
     BOOL inlineAudio = self.page == LauncherHome && !quicklink && [query hasPrefix:@"audio "] &&
                        ![query isEqual:@"audio settings"] && ![query isEqual:@"audio devices"] &&
@@ -1130,7 +625,12 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     BOOL audio = self.page == LauncherAudio || inlineAudio;
     if (!audio && self.audioRequest) [self leaveAudio];
     if (!ports && self.portRequest) [self leavePorts];
-    BOOL timed = !quicklink && self.page == LauncherHome && query.length >= 3 && [@"caffeinate for" hasPrefix:query];
+    BOOL alarm = [query isEqual:@"timer"] || [query isEqual:@"timer for"];
+    BOOL timed = !quicklink && self.page == LauncherHome && query.length >= 3 &&
+                 (alarm || [@"caffeinate for" hasPrefix:query]) && ![self claimedQuery:query];
+    if (self.editingTimer != (timed && alarm)) [self resetInterval];
+    self.editingTimer = timed && alarm;
+    if (timed) self.cup.image = icon(alarm ? @"timer" : @"cup.and.saucer.fill");
     self.cup.hidden = !timed;
     [self.search setFrameSize:NSMakeSize(timed ? 234 : 580, 32)];
     for (NSTextField *field in self.units) field.hidden = !timed;
@@ -1158,7 +658,17 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     NSMutableArray<Entry *> *results = [NSMutableArray array];
     self.table.rowHeight = self.page == LauncherSnippets ? 53 : 46;
     TCPListener *selected = self.selectedEntry.listener;
-    if (audio) {
+    if (files) {
+        [self addFiles:results query:self.page == LauncherFiles ? query : [query substringFromIndex:6]];
+    } else if (self.page == LauncherRunning) {
+        self.search.placeholderString = @"Search running apps";
+        self.footer.stringValue = @"Running Apps    ·    esc to go back";
+        self.empty.stringValue = @"No matching running apps";
+        [self rankApps:self.runningApps query:query results:results];
+        [results sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(Entry *a, Entry *b) {
+            return [@(b.score) compare:@(a.score)];
+        }];
+    } else if (audio) {
         [self addAudioDevices:results query:inlineAudio ? [query substringFromIndex:6] : query];
     } else if (ports) {
         [self addListeners:results query:query exact:exactPort];
@@ -1204,28 +714,17 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         self.empty.stringValue = self.history.items.count ? @"No matching clips" : @"Newly copied text and images will appear here";
     } else {
         self.search.placeholderString = @"Search apps, commands, quicklinks, or calculate";
-        if (!self.timer) self.footer.stringValue = self.status.button.toolTip ?: @"Bloodcast";
+        if (self.caffeineTimer && !self.editingTimer) {
+            [self updateCountdown];
+            self.countdown = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
+                [owner updateCountdown];
+            }];
+        } else self.footer.stringValue = self.status.button.toolTip ?: @"Bloodcast";
         self.empty.stringValue = @"No matching apps or commands";
         const char *q = query.UTF8String;
         size_t length = strlen(q);
-        NSString *preferred = [self.index preferredAppForQuery:query];
-        for (Entry *e in [[self commandsForQuery:query] arrayByAddingObjectsFromArray:self.apps]) {
-            if (e.appID && [self.config isHidden:e.appID]) continue;
-            const char *key = e.key.UTF8String;
-            e.score = bc_rank(key, strlen(key), q, length);
-            if (e.appID && length) {
-                for (NSString *alias in [self.config aliasesFor:e.appID]) {
-                    NSString *normalized = fold(alias);
-                    const char *bytes = normalized.UTF8String;
-                    uint64_t rank = [normalized isEqual:query] ? UINT64_MAX : bc_rank(bytes, strlen(bytes), q, length);
-                    e.score = MAX(e.score, rank);
-                }
-                e.score = [self.index adjustedScore:e.score appID:e.appID exactName:[e.key isEqual:query]];
-                // Never introduce a non-match or outrank exact commands, app names or aliases.
-                if (e.score && e.score < 900 && [preferred isEqual:e.appID]) e.score = 900;
-            }
-            if (e.score) [results addObject:e];
-        }
+        [self rankApps:[[self commandsForQuery:query] arrayByAddingObjectsFromArray:self.apps] query:query results:results];
+        [self addFolders:results query:query];
         [self addSystemPanes:results query:query];
         [self addProjects:results query:query];
         [self addQuicklinkMatches:results query:query excluding:quicklink];
@@ -1271,21 +770,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
                 }
             }
         }
-        for (NSString *prefix in @[@"caffeinate for ", @"caffeinate ", @"caf "]) {
-            if (![query hasPrefix:prefix]) continue;
-            NSString *duration = [query substringFromIndex:prefix.length];
-            const char *arg = duration.UTF8String;
-            uint64_t seconds = bc_duration(arg, strlen(arg));
-            if (seconds) {
-                NSString *title = [NSString stringWithFormat:@"Caffeinate for %llu seconds", seconds];
-                if (!(seconds % 60)) title = [NSString stringWithFormat:@"Caffeinate for %llu minutes", seconds / 60];
-                [results insertObject:entry(title, @"Keep awake", @"timer", ^{ [owner awake:seconds]; }) atIndex:0];
-            } else {
-                [results removeAllObjects];
-                self.empty.stringValue = @"Try caf 45m, caf 2h or caf 30s";
-            }
-            break;
-        }
+        if (!timed && !quicklink) [self addDurationShortcut:query results:results];
     }
     if (quicklink) [results insertObject:quicklinkEntry(quicklink, nil) atIndex:0];
     if (timed) {
@@ -1356,7 +841,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
                                                @"Space  Preview      ⌘ K  Actions      ⌘ C  Copy      ↩  Paste";
     } else if (!self.cup.hidden) self.hint.stringValue = @"⇥  Next field      ↩  Select";
     else if (self.page == LauncherSnippets) self.hint.stringValue = self.rows.count ? @"⌘ K  Actions      ↩  Copy" : @"";
-    else if (self.selectedEntry.url) self.hint.stringValue = @"⌘ K  Actions      ↩  Open";
+    else if (self.selectedEntry.locationURL) self.hint.stringValue = @"⌘ K  Actions      ↩  Open";
     else self.hint.stringValue = self.rows.count ? @"↑ ↓  Navigate      ↩  Select" : @"esc  Back";
 }
 
@@ -1396,6 +881,15 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         view.contentTintColor = accent();
     }
     [cell addSubview:view];
+    if (e.running) {
+        NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(34, 6, 8, 8)];
+        dot.wantsLayer = YES;
+        dot.layer.cornerRadius = 4;
+        dot.layer.backgroundColor = accent().CGColor;
+        dot.layer.borderWidth = 1;
+        dot.layer.borderColor = NSColor.blackColor.CGColor;
+        [cell addSubview:dot];
+    }
     if (self.page == LauncherSnippets) {
         NSTextField *trigger = label(NSMakeRect(51, 26, 573, 21), 15, NSFontWeightMedium, NSColor.labelColor);
         trigger.stringValue = e.title;
@@ -1447,25 +941,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         }
         return menu;
     }
-    if (!result.url) return nil;
-    NSMenu *menu = [self.config menuForURL:result.url];
-    NSString *query = fold([self.search.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
-    if ([[self.index preferredAppForQuery:query] isEqual:result.appID]) {
-        [menu addItem:NSMenuItem.separatorItem];
-        NSMenuItem *forget = [menu addItemWithTitle:@"Forget Preference for This Search"
-                                              action:@selector(forgetPreference:) keyEquivalent:@""];
-        forget.target = self;
-        forget.representedObject = query;
-    }
-    NSMenuItem *open = [menu insertItemWithTitle:@"Open" action:@selector(openFromMenu:) keyEquivalent:@"" atIndex:0];
-    open.target = self;
-    open.representedObject = result;
-    NSMenuItem *reveal = [menu insertItemWithTitle:@"Show in Finder" action:@selector(revealFromMenu:) keyEquivalent:@"\r" atIndex:1];
-    reveal.keyEquivalentModifierMask = NSEventModifierFlagCommand;
-    reveal.target = self;
-    reveal.representedObject = result;
-    [menu insertItem:NSMenuItem.separatorItem atIndex:2];
-    return menu;
+    return [self locationMenu:result];
 }
 
 - (BOOL)handleShortcut:(NSEvent *)event {
@@ -1506,8 +982,8 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         return YES;
     }
     Entry *selected = self.selectedEntry;
-    if (selected.url && (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter)) {
-        [self revealApplication:selected];
+    if (selected.locationURL && (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter)) {
+        [self revealLocation:selected];
         return YES;
     }
     if (![event.charactersIgnoringModifiers.lowercaseString isEqual:@"k"]) return NO;
@@ -1584,33 +1060,6 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     [self.settings editSnippet:snippet.title];
 }
 
-- (void)revealFromMenu:(NSMenuItem *)sender { [self revealApplication:sender.representedObject]; }
-
-- (void)revealApplication:(Entry *)app {
-    [self.panel orderOut:nil];
-    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[app.url]];
-}
-
-- (void)openFromMenu:(NSMenuItem *)sender { [self openApplication:sender.representedObject]; }
-
-- (void)forgetPreference:(NSMenuItem *)sender {
-    [self.index forgetQuery:sender.representedObject];
-    [self refresh];
-}
-
-- (void)openApplication:(Entry *)app {
-    NSString *query = fold([self.search.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
-    if (app.score >= UINT64_MAX - 1) query = nil;
-    [self.panel orderOut:nil];
-    [NSWorkspace.sharedWorkspace openApplicationAtURL:app.url configuration:[NSWorkspaceOpenConfiguration configuration]
-        completionHandler:^(NSRunningApplication *running, NSError *error) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (error) alert(@"Couldn’t open app", error.localizedDescription);
-                else if (running) [self.index recordLaunch:app.appID query:query];
-            });
-        }];
-}
-
 - (void)closePreview {
     if (!self.preview) return;
     [self.preview removeFromSuperview];
@@ -1678,7 +1127,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     if (!e) { NSBeep(); return; }
     if (e.listener) { [self inspectListener:e.listener]; return; }
     if (e.replacement || e.clip) { [self useResult:e paste:e.clip != nil]; return; }
-    if (e.url) { [self openApplication:e]; return; }
+    if (e.locationURL) { [self openLocation:e]; return; }
     if (!e.keepOpen) [self.panel orderOut:nil];
     e.action();
 }
@@ -1698,15 +1147,8 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         if (self.preview) [self closePreview];
         else if (control != self.search) {
             [self.panel makeFirstResponder:self.search];
-        } else if (!self.emoji.hidden || self.portRequest || self.audioRequest) {
-            BOOL picker = self.page == LauncherEmoji || self.page == LauncherPorts || self.page == LauncherAudio;
-            self.page = self.page == LauncherPorts ? self.portsParent : LauncherHome;
-            self.search.stringValue = picker ? self.parentQuery : @"";
-            [self refresh];
-            if (picker && self.parentRow >= 0 && self.parentRow < (NSInteger)self.rows.count)
-                [self selectRow:self.parentRow];
-        } else if (self.page != LauncherHome) {
-            [self showPage:LauncherHome];
+        } else if (self.page != LauncherHome || !self.emoji.hidden || self.portRequest || self.audioRequest || self.fileTerm) {
+            [self goBack];
         } else [self.panel orderOut:nil];
     } else if (selector == @selector(moveUp:) || selector == @selector(moveDown:)) {
         NSInteger count = self.rows.count;

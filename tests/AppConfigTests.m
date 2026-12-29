@@ -17,6 +17,7 @@ int main(void) {
         NSCAssert([AppConfig parseAliases:@"   ,  "].count == 0, @"empty aliases should clear");
         NSError *error = nil;
         AppConfig *store = [[AppConfig alloc] initWithFile:config];
+        NSCAssert([store.fileSearchDirectories containsObject:@"~/Downloads"], @"Default roots");
         NSCAssert(![fs fileExistsAtPath:config.path], @"startup should be read-only");
         NSString *suite = NSUUID.UUID.UUIDString;
         NSUserDefaults *legacy = [[NSUserDefaults alloc] initWithSuiteName:suite];
@@ -123,13 +124,14 @@ int main(void) {
         NSURL *link = [root URLByAppendingPathComponent:@"symlink.json"];
         NSCAssert([fs createSymbolicLinkAtPath:link.path withDestinationPath:@"bloodcast/config.json" error:&error], @"%@", error);
         store = [[AppConfig alloc] initWithFile:link];
-        NSDictionary *edited = @{@"apps": @{mail: @{@"aliases": aliases, @"extra": @YES}}, @"untouched": @1};
+        NSDictionary *edited = @{@"folders": @{@"Repos": @"~/www"}, @"fileSearchDirectories": @[], @"apps": @{mail: @{@"aliases": aliases, @"extra": @YES}}, @"untouched": @1};
         NSData *contents = [NSJSONSerialization dataWithJSONObject:edited options:0 error:&error];
         NSCAssert([contents writeToURL:config options:NSDataWritingAtomic error:&error], @"%@", error);
         NSCAssert([store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"%@", error);
         NSCAssert(!store.clipboardHistoryEnabled, @"missing preference defaults off");
         NSCAssert([store saveClipboardHistoryEnabled:YES error:&error], @"%@", error);
         AppConfig *restart = [[AppConfig alloc] initWithFile:link];
+        NSCAssert([restart.folders[@"Repos"] isEqual:@"~/www"] && !restart.fileSearchDirectories.count, @"Folder config");
         NSCAssert(restart.clipboardHistoryEnabled && [restart isHidden:mail], @"lost preference on restart");
         NSCAssert([restart saveClipboardHistoryEnabled:NO error:&error], @"%@", error);
         [store reload];
@@ -142,7 +144,7 @@ int main(void) {
         NSMutableDictionary *expected = edited.mutableCopy;
         expected[@"clipboardHistoryEnabled"] = @NO;
         NSCAssert([actual isEqual:expected], @"unrelated edits lost");
-        for (NSString *invalid in @[@"{", @"{\"quicklinks\":[]}", @"{\"quicklinks\":{\"a\":false}}",
+        for (NSString *invalid in @[@"{", @"{\"folders\":{\"a\":\"relative\"}}", @"{\"fileSearchDirectories\":[false]}", @"{\"quicklinks\":[]}", @"{\"quicklinks\":{\"a\":false}}",
                                     @"{\"quicklinks\":{\"b\":\"file:///tmp/b\"}}", @"{\"launchAtLogin\":1}", @"{\"launcherShortcut\":\"shift+space\"}", @"{\"showLauncherOnStartup\":1}", @"{\"clipboardHistoryEnabled\":1}", @"{\"clipboardHistoryEnabled\":\"true\"}", @"[]", @"{\"apps\":{\"bad\":{\"aliases\":[false]}}}"]) {
             NSCAssert([invalid writeToURL:config atomically:YES encoding:NSUTF8StringEncoding error:&error], @"%@", error);
             NSCAssert(![store saveValue:@YES key:@"hidden" identifier:mail error:&error], @"invalid config was overwritten");

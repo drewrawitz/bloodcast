@@ -1,6 +1,6 @@
 APP := build/Bloodcast.app
 
-.PHONY: test-system test-developer app run switch switch-installed test test-calculator test-clipboard test-emoji test-ports
+.PHONY: test-features panel-library benchmark test-system test-developer app run switch switch-installed test test-calculator test-clipboard test-emoji test-ports
 app: build/Bloodcast.icns
 	blood build
 	mkdir -p $(APP)/Contents/MacOS
@@ -33,7 +33,7 @@ test:
 	blood test
 	blood check
 	blood lint
-	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m AudioDevices.m SystemPanes.m DeveloperTools.m Cron.m Units.m DateTime.m Ports.m EmojiPicker.m EmojiCatalog.m Project.m Settings.m Snippets.m ConfigListView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
+	clang -fobjc-arc -Wall -Wextra -Werror -fsyntax-only mac.m LauncherApps.m LauncherSearch.m LauncherAudio.m LauncherTimers.m LauncherPorts.m LauncherFiles.m LauncherNavigation.m AudioDevices.m SystemPanes.m DeveloperTools.m Cron.m Units.m DateTime.m Ports.m EmojiPicker.m EmojiCatalog.m Project.m Settings.m Snippets.m ConfigListView.m ApplicationsView.m Shortcut.m AppConfig.m AppIndex.m Clipboard.m Toast.m
 	mkdir -p build
 	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation Units.m DateTime.m tests/CalculatorTests.m -o build/CalculatorTests
 	build/CalculatorTests
@@ -52,27 +52,27 @@ test:
 	clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreText EmojiCatalog.m tests/EmojiCatalogTests.m -o build/EmojiCatalogTests
 	build/EmojiCatalogTests
 
-test-system:
+panel-library:
 	mkdir -p build
 	blood build --emit cdylib -o build/libBloodcast.dylib
+
+test-features: panel-library
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/LauncherFeatureTests.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/LauncherFeatureTests
+	build/LauncherFeatureTests
+
+test-system: panel-library
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/SystemPanelTests.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/SystemPanelTests
 	build/SystemPanelTests
 
-test-developer:
-	mkdir -p build
-	blood build --emit cdylib -o build/libBloodcast.dylib
+test-developer: panel-library
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/DeveloperPanelTests.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/DeveloperPanelTests
 	build/DeveloperPanelTests
 
-test-calculator:
-	mkdir -p build
-	blood build --emit cdylib -o build/libBloodcast.dylib
+test-calculator: panel-library
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/CalculatorPanelTests.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/CalculatorPanelTests
 	build/CalculatorPanelTests
 
-test-emoji:
-	mkdir -p build
-	blood build --emit cdylib -o build/libBloodcast.dylib
+test-emoji: panel-library
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/EmojiPickerTests.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/EmojiPickerTests
 	build/EmojiPickerTests
 
@@ -81,11 +81,9 @@ test-clipboard:
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit -framework ImageIO -lsqlite3 Clipboard.m tests/ClipboardTests.m -o build/ClipboardTests
 	build/ClipboardTests
 
-test-ports:
-	mkdir -p build
+test-ports: panel-library
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit Ports.m Project.m Toast.m tests/PortsTests.m -o build/PortsTests
 	build/PortsTests
-	blood build --emit cdylib -o build/libBloodcast.dylib
 	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/PortsPanelTests.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/PortsPanelTests
 	build/PortsPanelTests
 
@@ -96,3 +94,7 @@ build/Bloodcast.icns: resources/Bloodcast.png
 		sips -z $$((size*2)) $$((size*2)) $< --out build/Bloodcast.iconset/icon_$${size}x$${size}@2x.png >/dev/null; \
 	done
 	iconutil -c icns build/Bloodcast.iconset -o $@
+
+benchmark: panel-library
+	clang -fobjc-arc -Wall -Wextra -Werror -framework AppKit tests/SearchBenchmark.m build/libBloodcast.dylib -Wl,-rpath,@executable_path -o build/SearchBenchmark
+	build/SearchBenchmark

@@ -6,6 +6,8 @@
 + (NSString *)identifierForURL:(NSURL *)url;
 - (void)reload;
 @property(readonly) NSArray<NSString *> *projectDirectories;
+@property(readonly) NSDictionary<NSString *, NSString *> *folders;
+@property(readonly) NSArray<NSString *> *fileSearchDirectories;
 + (NSArray<NSString *> *)parseAliases:(NSString *)input;
 @property(readonly) NSDictionary<NSString *, NSString *> *quicklinks;
 - (NSURL *)quicklinkForInput:(NSString *)input;

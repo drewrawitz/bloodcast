@@ -79,6 +79,10 @@ The installer builds and signs in a temporary directory before switching. It ref
 | `ports`, `:3000`, `port 80` | Browse TCP listeners or inspect an exact port. |
 | `emoji` | Press Return to browse and search the emoji grid. |
 | `:fire` | Press Return to copy 🔥 directly. |
+| `timer 25m` | Start a countdown in the menu bar. |
+| `downloads` | Open Downloads in Finder. |
+| `files invoice` | Search indexed files and folders by name. |
+| `running` | Browse running apps and manage them with ⌘ K. |
 | `caf 45m` | Keep the display awake for 45 minutes. |
 | `sleep` | Press Return to put your Mac to sleep immediately, without a confirmation dialog. |
 | `restart`, `shut down`, or `log out` | Press Return to open the macOS confirmation dialog. Press Escape to cancel. |
@@ -134,6 +138,27 @@ For other matches, Bloodcast ranks name prefixes, word prefixes, substrings and 
 
 Bloodcast keeps launch scores and up to 256 abbreviation records locally on this Mac. Each record holds a hash of the abbreviation, app identifiers and a timestamp. It expires after 90 days without use. Only successful app launches from partial searches of 2 to 24 letters or digits containing at least one letter qualify. Common abbreviations can be guessed from their hashes. These records stay out of your dotfiles.
 
+Choose **Explain Ranking** from an app’s ⌘ K menu to see which name or alias matched and why it ranked there.
+
+A dot marks running apps. Type `running` and press Return to filter the list to running apps. Press Return on an app to switch to it. Press ⌘ K to hide or unhide it, quit, restart, or force quit with confirmation. Restart waits up to 15 seconds for the app to exit. If a save dialog keeps it open longer, restart stops waiting.
+
+### Open folders and find files
+
+Type `downloads` and press Return to open Downloads in Finder. Other shortcuts include Desktop, Documents, Home, Applications, Utilities, Pictures, Music and Movies. Type `files` and press Return to browse all shortcuts. Escape takes you back.
+
+Type `files invoice` to search Spotlight by name. Searches start at two characters and show up to 100 indexed results, most recently modified first. Return opens a file with its default app or a folder in Finder. For apps, files and folders, ⌘ Return reveals the item in Finder and ⌘ K includes **Copy Path**.
+
+Use [your config](#dotfiles) or `private.json` to name folders and choose the directories Spotlight searches. Folder shortcuts and search directories are independent. For example, to add `repos` and include its contents in searches, merge these keys into the config.
+
+```json
+{
+  "folders": { "Repos": "~/www" },
+  "fileSearchDirectories": ["~/Downloads", "~/Documents", "~/Desktop", "~/www"]
+}
+```
+
+Use absolute paths or paths starting with `~/`. By default Spotlight searches Downloads, Documents and Desktop. Explicit lists from both files combine and replace the defaults. An empty combined list disables Spotlight search and keeps folder shortcuts available.
+
 ### Switch audio devices
 
 Type `audio` and press Return to browse outputs and inputs. A checkmark marks each current default. Filter by device name, use ↑ and ↓ to select, and press Return to change just that input or output. ⌘ R refreshes the device list after connecting or disconnecting a device. Escape goes back.
@@ -161,6 +186,12 @@ Type `emoji` and press Return. Search by name, keyword or shortcode, then use th
 For a shortcut from Home, type `:fire`, `:thumbs_up:`, `:+1` or `emoji tears joy` and press Return. Escape clears an inline search. These shortcuts only work inside Bloodcast. Existing quicklinks and exact aliases take priority.
 
 Search works offline with the [bundled emoji catalog](resources/emoji-license.txt). Try `lgtm`, `shipit`, `flag us` or `thumbs up medium skin tone`. Bloodcast shows emoji supported by your Mac. Favorites and recent picks stay on this Mac and work with clipboard history turned off.
+
+### Set a timer
+
+Type `timer` to enter hours, minutes and seconds with Tab, or use the arrow keys to choose 5, 15 or 25 minutes. Press Return to start. Shortcuts like `timer 30s`, `timer 25` (minutes) and `timer 1h` also work.
+
+The countdown appears in the menu bar. Type `timer` again to pause, resume, add a minute or cancel. Starting a new countdown replaces the existing one. Bloodcast plays a sound and shows a message when time is up. The timer runs independently of Caffeinate, so it can run alongside it and does not keep the Mac awake. Quitting Bloodcast ends both.
 
 ### Keep your Mac awake
 
@@ -324,6 +355,8 @@ Use the app's bundle identifier as its key, or the app filename if there's no id
 
 ```sh
 make test            # Blood tests, checks, lint, config, login items, indexing and ranking
+make test-features   # Timers, folder shortcuts and simulated running app actions
+make benchmark       # Median and p95 Home refresh time with 500 synthetic apps
 make test-system     # Ranking, simulated device switching, settings routes and color picking
 make test-developer  # Home tools and clipboard actions in an isolated launcher
 make test-calculator # Type in an isolated Home panel and copy to a private pasteboard
@@ -333,7 +366,7 @@ make test-clipboard  # Image and text round trips on a private macOS pasteboard
 make app             # Build the app without launching it
 ```
 
-Only one Bloodcast session runs at a time. Opening a second copy leaves the first session alone. To explicitly switch between builds, use `make switch` to rebuild and start the workspace copy or `make switch-installed` to start `~/Applications/Bloodcast.app`. Both commands end the previous session and stop Caffeinate. Saved clipboard history carries over between builds that support it.
+Only one Bloodcast session runs at a time. Opening a second copy leaves the first session alone. To explicitly switch between builds, use `make switch` to rebuild and start the workspace copy or `make switch-installed` to start `~/Applications/Bloodcast.app`. Both commands end the previous session and stop any timer and Caffeinate session. Saved clipboard history carries over between builds that support it.
 
 ### Local signing
 
