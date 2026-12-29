@@ -70,6 +70,9 @@ The installer builds and signs in a temporary directory before switching. It ref
 | <kbd>⌘ K</kbd> | Open the selected app’s actions, including aliases and visibility. |
 | <kbd>⌘ Return</kbd> | Reveal the selected app in Finder. |
 | `(85 + 15) * 20%` | See `20` and press Return to copy it. |
+| `72f to c`, `185 lbs to kg`, `16gb to mb` | Convert units and press Return to copy the number. |
+| `90 days from today`, `11:30pm + 90 min` | Add calendar days or elapsed time. |
+| `time in tokyo`, `3pm pst in london` | See the destination time, date and UTC offset. |
 | `ports`, `:3000`, `port 80` | Browse TCP listeners or inspect an exact port. |
 | `emoji` | Press Return to browse and search the emoji grid. |
 | `:fire` | Press Return to copy 🔥 directly. |
@@ -79,6 +82,22 @@ The installer builds and signs in a temporary directory before switching. It ref
 | <kbd>⇧ ⌘ V</kbd> | Open clipboard history from any app. |
 | <kbd>⌘ Y</kbd> | Search copied text and images while the launcher is open. |
 | <kbd>⌘ ,</kbd> | Open Settings from the launcher. |
+
+### Convert units and calculate dates
+
+Type directly in Home. Everything runs offline. Return copies the selected result without grouping commas or unit labels. For example, `16gb to mb` shows `16,000 MB` and copies `16000`. Dates copy as `YYYY-MM-DD`. Clock results include the date, 24-hour time and UTC offset.
+
+| Try | How it works |
+| --- | --- |
+| `6 ft in cm`, `5 miles to km`, `1 acre to sq ft`, `60 mph to km/h` | Use `to` or `in` between compatible units. |
+| `2 cups to ml`, `3 oz to grams`, `-40 °C to F` | Volumes use US measures. Use `fl oz` for volume and `oz` for weight. |
+| `1 GiB to MiB`, `2.5 hours to minutes` | GB and MB use powers of 1000. GiB and MiB use powers of 1024. Unit names ignore case. Use `bits` for bits. |
+| `tomorrow`, `last friday`, `next monday`, `3 weeks ago`, `days until 2028-02-29` | Relative dates follow your Mac’s time zone. Next and last weekdays exclude today. |
+| `2024-01-31 + 1 month`, `today - 2 weeks` | Calendar math clamps to the last day of a shorter month. Use spaces around subtraction to distinguish arithmetic from an ISO date. |
+| `in 45 minutes`, `now + 1 day`, `14:30 - 2h` | A calendar day can be 23 or 25 hours across a daylight saving change. Use `24h` for elapsed hours. |
+| `3pm in london`, `tomorrow 9am pt to new york`, `2027-07-01 15:00 Europe/London to local` | With no source zone, times are local. With no date, the source zone supplies today’s date. |
+
+Cities, IANA zone names and US regional abbreviations (`PT`, `MT`, `CT`, `ET`) follow macOS daylight saving rules. `PST` always means UTC-08:00 and `PDT` means UTC-07:00. For ambiguous names like `CST` and `IST`, use a city such as `Chicago`, `Shanghai` or `Kolkata`. Skipped or repeated local times produce no answer. Give a fixed offset like `UTC-07:00` to specify an exact instant.
 
 ### Find an app
 
@@ -260,10 +279,11 @@ Use the app's bundle identifier as its key, or the app filename if there's no id
 
 ## Development
 
-[Blood](https://github.com/anomalyco/blood) handles [search ranking, timers and window placement](main.blood) and the [arithmetic parser](calculator.blood). [Objective-C](mac.m) connects the launcher to AppKit and macOS services.
+[Blood](https://github.com/anomalyco/blood) handles [search ranking, timers and window placement](main.blood) and the [arithmetic parser](calculator.blood). [Objective-C](mac.m) connects the launcher to AppKit and macOS services. The [unit converter](Units.m) and [calendar and time zone calculations](DateTime.m) use Foundation.
 
 ```sh
 make test            # Blood tests, checks, lint, config, login items, indexing and ranking
+make test-calculator # Type in an isolated Home panel and copy to a private pasteboard
 make test-ports      # Disposable loopback servers and an isolated launcher panel
 make test-emoji      # Exercise the picker in a temporary panel with a private pasteboard
 make test-clipboard  # Image and text round trips on a private macOS pasteboard

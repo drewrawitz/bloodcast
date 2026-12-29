@@ -1,3 +1,4 @@
+#import "Calculator.h"
 #import "AppIndex.h"
 #import "EmojiPicker.h"
 #import "Ports.h"
@@ -20,18 +21,6 @@ extern bool bc_calculate(const char *, size_t, double *, size_t);
 static NSString *fold(NSString *s) {
     return [s.lowercaseString stringByFoldingWithOptions:NSDiacriticInsensitiveSearch
                                                  locale:NSLocale.currentLocale];
-}
-
-// Group the integer digits without rounding the clipboard value a second time.
-static NSString *calculatorTitle(NSString *answer) {
-    NSRange point = [answer rangeOfString:@"."];
-    NSInteger end = point.location == NSNotFound ? answer.length : point.location;
-    NSInteger start = [answer hasPrefix:@"-"] ? 1 : 0;
-    if (end - start <= 3 || [answer containsString:@"e"]) return answer;
-
-    NSMutableString *title = [answer mutableCopy];
-    for (NSInteger i = end - 3; i > start; i -= 3) [title insertString:@"," atIndex:i];
-    return title;
 }
 
 static NSColor *accent(void) {
@@ -254,7 +243,7 @@ typedef NS_ENUM(NSInteger, LauncherPage) {
 @property NSStatusItem *status;
 @property NSArray<Entry *> *apps, *rows;
 @property ClipboardHistory *history;
-@property NSTimer *poll, *timer, *countdown;
+@property NSTimer *poll, *timer, *countdown, *clockRefresh;
 @property NSInteger change;
 @property LauncherPage page;
 @property NSArray<Project *> *projects;
@@ -530,6 +519,7 @@ static OSStatus hotkey(EventHandlerCallRef next, EventRef event, void *context) 
     if (self.confirmingStop) return;
     [self leavePorts];
     [self.countdown invalidate];
+    [self.clockRefresh invalidate];
     [self closePreview];
     [self.panel orderOut:nil];
     if (self.page != LauncherHome) {
@@ -1016,6 +1006,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     NSString *query = fold([self.search.stringValue stringByTrimmingCharactersInSet:
         NSCharacterSet.whitespaceAndNewlineCharacterSet]);
     [self.countdown invalidate];
+    [self.clockRefresh invalidate];
     if (self.timer && self.page == LauncherHome) {
         [self updateCountdown];
         self.countdown = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
@@ -1123,12 +1114,30 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         if (length) [results sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(Entry *a, Entry *b) {
             return [@(b.score) compare:@(a.score)];
         }];
+        CalculatorAnswer *answer = nil;
+        // Reserve the ISO spelling even for invalid dates like 2025-02-29.
+        BOOL iso = length == 10 && [query rangeOfString:@"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                                                 options:NSRegularExpressionSearch].location != NSNotFound;
         double value;
-        if (bc_calculate(q, length, &value, 1)) {
-            NSString *answer = [NSString stringWithFormat:@"%.14g", value];
-            [results insertObject:entry(calculatorTitle(answer), @"Copy result", @"equal.circle", ^{
-                [owner copyText:answer concealed:NO paste:NO];
+        if (!iso && bc_calculate(q, length, &value, 1)) {
+            answer = [CalculatorAnswer new];
+            answer.text = [NSString stringWithFormat:@"%.14g", value];
+            answer.title = calculatorTitle(answer.text);
+        } else if (!quicklink && !timed && length && length <= 256) {
+            answer = convertUnits(query) ?: calculateTime(query, NSDate.date, NSTimeZone.localTimeZone);
+            if (answer && [self claimedQuery:query]) answer = nil;
+        }
+        if (answer) {
+            [results insertObject:entry(answer.title, @"Copy result", @"equal.circle", ^{
+                [owner copyText:answer.text concealed:NO paste:NO];
             }) atIndex:0];
+            if (answer.refreshInterval) {
+                NSTimeInterval period = answer.refreshInterval;
+                NSTimeInterval delay = period - fmod(NSDate.date.timeIntervalSince1970, period);
+                self.clockRefresh = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(__unused NSTimer *timer) {
+                    if (owner.panel.visible) [owner refreshKeepingSelection];
+                }];
+            }
         }
         for (NSString *prefix in @[@"caffeinate for ", @"caffeinate ", @"caf "]) {
             if (![query hasPrefix:prefix]) continue;
