@@ -1,4 +1,5 @@
 #import "Calculator.h"
+#import "DeveloperTools.h"
 #import "AppIndex.h"
 #import "EmojiPicker.h"
 #import "Ports.h"
@@ -231,7 +232,7 @@ typedef NS_ENUM(NSInteger, LauncherPage) {
 @property NSTextField *search, *footer, *hint, *empty;
 @property ResultsTable *table;
 @property EmojiPicker *emoji;
-@property NSString *parentQuery;
+@property NSString *parentQuery, *activeUUID;
 @property NSInteger parentRow;
 @property LauncherPage portsParent;
 @property Project *portScope;
@@ -1014,6 +1015,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         }];
     }
     NSURL *quicklink = self.page == LauncherHome ? [self.config quicklinkForInput:self.search.stringValue] : nil;
+    if (self.page != LauncherHome || ![query isEqual:@"uuid"]) self.activeUUID = nil;
     int exactPort = self.page == LauncherHome && !quicklink ? (int)bc_port_query(query.UTF8String, strlen(query.UTF8String)) : 0;
     if (exactPort && [self claimedQuery:query]) exactPort = 0;
     BOOL ports = self.page == LauncherPorts || exactPort;
@@ -1137,6 +1139,20 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
                 self.clockRefresh = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(__unused NSTimer *timer) {
                     if (owner.panel.visible) [owner refreshKeepingSelection];
                 }];
+            }
+        }
+        if (!answer && !quicklink && !timed && query.length) {
+            if ([query isEqual:@"uuid"] && !self.activeUUID) self.activeUUID = NSUUID.UUID.UUIDString.lowercaseString;
+            NSArray *tools = developerResults(self.search.stringValue, self.activeUUID);
+            if (tools.count && ![self claimedQuery:query]) {
+                NSUInteger index = 0;
+                for (DeveloperResult *tool in tools) {
+                    Entry *row = entry(tool.preview, tool.action, @"chevron.left.forwardslash.chevron.right", ^{
+                        [owner copyText:tool.text concealed:NO paste:NO];
+                    });
+                    row.thumbnail = tool.swatch;
+                    [results insertObject:row atIndex:index++];
+                }
             }
         }
         for (NSString *prefix in @[@"caffeinate for ", @"caffeinate ", @"caf "]) {
@@ -1289,7 +1305,14 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         [menu addItem:NSMenuItem.separatorItem];
         if (result.clip) {
             [menu addItemWithTitle:self.preview ? @"Close Preview" : @"Preview" action:@selector(previewFromMenu:) keyEquivalent:@""];
-            if (result.clip.text) [menu addItemWithTitle:@"Edit…" action:@selector(editClip:) keyEquivalent:@""];
+            if (result.clip.text) {
+                [menu addItemWithTitle:@"Edit…" action:@selector(editClip:) keyEquivalent:@""];
+                [menu addItem:NSMenuItem.separatorItem];
+                for (DeveloperResult *tool in clipTransformations(result.clip.text)) {
+                    NSMenuItem *item = [menu addItemWithTitle:tool.action action:@selector(copyTransformation:) keyEquivalent:@""];
+                    item.representedObject = tool;
+                }
+            }
             [menu addItem:NSMenuItem.separatorItem];
             [menu addItemWithTitle:@"Delete" action:@selector(deleteFromMenu:) keyEquivalent:@""];
         } else {
@@ -1298,7 +1321,7 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
         for (NSMenuItem *item in menu.itemArray) {
             if (item.separatorItem) continue;
             item.target = self;
-            item.representedObject = result;
+            if (!item.representedObject) item.representedObject = result;
         }
         return menu;
     }
@@ -1370,6 +1393,12 @@ static Entry *quicklinkEntry(NSURL *url, NSString *alias) {
     if (result.clip) { [self useClip:result.clip paste:paste]; return; }
     [self.panel orderOut:nil];
     [self copyText:result.replacement concealed:result.privateSnippet paste:paste];
+}
+
+- (void)copyTransformation:(NSMenuItem *)sender {
+    DeveloperResult *tool = sender.representedObject;
+    [self.panel orderOut:nil];
+    [self copyText:tool.text concealed:NO paste:NO];
 }
 
 - (void)copyResult:(NSMenuItem *)sender { [self useResult:sender.representedObject paste:NO]; }

@@ -1,38 +1,4 @@
-#import <AppKit/AppKit.h>
-#import <Carbon/Carbon.h>
-#import <objc/runtime.h>
-
-@protocol TestConfig
-- (instancetype)initWithFile:(NSURL *)file;
-@end
-
-@protocol CalculatorLauncher
-- (void)buildPanel;
-- (void)refresh;
-@property(readonly) NSPanel *panel;
-@property(readonly) NSTextField *search;
-@property(readonly) NSTableView *table;
-@property(readonly) NSArray *rows;
-@property(readonly) NSTimer *clockRefresh;
-@property NSArray *projects;
-@property id settings, config;
-@end
-
-static void press(NSPanel *panel, NSString *text, unsigned short key) {
-    [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:panel.windowNumber context:nil
-        characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:key]];
-}
-
-static void type(id<CalculatorLauncher> launcher, NSString *query) {
-    launcher.search.stringValue = @"";
-    [launcher refresh];
-    [launcher.panel makeKeyAndOrderFront:nil];
-    [launcher.panel makeFirstResponder:launcher.search];
-    for (NSUInteger i = 0; i < query.length; i++)
-        press(launcher.panel, [query substringWithRange:NSMakeRange(i, 1)], 0);
-    NSCAssert([launcher.search.stringValue isEqual:query], @"Typed %@", query);
-}
+#import "LauncherFixture.h"
 
 int main(void) {
     @autoreleasepool {
@@ -42,7 +8,7 @@ int main(void) {
         Method general = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
         IMP original = method_setImplementation(general, imp_implementationWithBlock(^(__unused id receiver) { return board; }));
         NSCAssert(NSPasteboard.generalPasteboard == board, @"Private board");
-        id<CalculatorLauncher> launcher = [NSClassFromString(@"Launcher") new];
+        id<TestLauncher> launcher = [NSClassFromString(@"Launcher") new];
         launcher.settings = [NSClassFromString(@"Settings") new];
         [launcher buildPanel];
         [launcher.panel center];

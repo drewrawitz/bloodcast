@@ -99,6 +99,24 @@ Type directly in Home. Everything runs offline. Return copies the selected resul
 
 Cities, IANA zone names and US regional abbreviations (`PT`, `MT`, `CT`, `ET`) follow macOS daylight saving rules. `PST` always means UTC-08:00 and `PDT` means UTC-07:00. For ambiguous names like `CST` and `IST`, use a city such as `Chicago`, `Shanghai` or `Kolkata`. Skipped or repeated local times produce no answer. Give a fixed offset like `UTC-07:00` to specify an exact instant.
 
+### Developer tools
+
+Type in Home, choose a row with ↑ or ↓, then press Return to copy the full result. These tools run locally and work with clipboard history off. Configured quicklinks, app aliases and project commands take priority.
+
+| Try | Result |
+| --- | --- |
+| `uuid` | A random UUID v4. It stays the same during refreshes. Clear the query and type it again for a new one. |
+| `base64 hello` or `base64 encode hello` | `aGVsbG8=` |
+| `decode aGVsbG8=` or `base64 decode aGVsbG8=` | `hello` (standard Base64 containing UTF-8 text) |
+| `url encode hello world` or `url decode hello%20world` | Convert between text and a percent-encoded URL component. A literal `+` stays a plus when decoding. |
+| `#ff4757`, `#abc` or `rgb(255, 71, 87)` | A swatch and separate Hex, RGB and rounded HSL rows. |
+| `cron */15 * * * *` or `cron 0 9 * * MON-FRI` | Every 15 minutes or at 09:00 on weekdays. |
+| `json {"foo":1}` | Pretty-print or minify an object or array. The preview marks line breaks with ↵. Copying preserves key order, escapes and number spelling. |
+
+For Base64 and URL commands, everything after the separating space is input, including extra spaces. Unsupported or invalid expressions leave normal search results available.
+
+Cron uses five fields (minute, hour, day of month, month, weekday). Use lists, ascending ranges, steps on wildcards or ranges, and three-letter month or weekday names. Sunday is 0 or 7. When both day fields are restricted, either can match. Ambiguous wildcard steps across both day fields and extensions such as seconds or `L` are skipped.
+
 ### Find an app
 
 Bloodcast watches your Applications folders for installs, renames, and removals. If an app is missing, run **Refresh Applications**.
@@ -148,6 +166,8 @@ Clipboard history is **off by default**. Enable it in **Settings → General** t
 | Esc | Close the preview, go back to app search, or dismiss the launcher |
 
 Use Shift-Space for a literal space in a search. Direct paste needs Accessibility permission. If permission is missing or the destination app changes, Bloodcast leaves the clip ready for manual paste.
+
+On a text clip, press <kbd>⌘ K</kbd> or right-click to copy a transformation. Available actions depend on the text and include JSON formatting, Base64 and URL encoding or decoding, color formats and cron descriptions. The original clip stays intact. The result can appear as a new clip under normal capture rules.
 
 Clips survive restarts. **Edit** updates the text in history and leaves the system clipboard alone. Run **Clear Clipboard History** to empty the list while keeping capture on. Disabling history stops capture and removes saved clips.
 
@@ -283,6 +303,7 @@ Use the app's bundle identifier as its key, or the app filename if there's no id
 
 ```sh
 make test            # Blood tests, checks, lint, config, login items, indexing and ranking
+make test-developer  # Home tools and clipboard actions in an isolated launcher
 make test-calculator # Type in an isolated Home panel and copy to a private pasteboard
 make test-ports      # Disposable loopback servers and an isolated launcher panel
 make test-emoji      # Exercise the picker in a temporary panel with a private pasteboard
